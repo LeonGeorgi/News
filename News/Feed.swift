@@ -1,10 +1,44 @@
 import Foundation
+import CryptoKit
 
 struct Article: Identifiable {
     let id: URL
     let title: String
     let summary: String
     let date: Date?
+    let cacheKey: String
+
+    init(id: URL, title: String, summary: String, date: Date?) {
+        self.id = Self.canonical(id)
+        self.title = title
+        self.summary = summary
+        self.date = date
+
+        // Match exact copies across feeds. A headline alone is not enough.
+        let day = date.map { String($0.ISO8601Format().prefix(10)) } ?? ""
+        let source = summary.isEmpty ? self.id.absoluteString : ""
+        let text = [day, source, title, summary].joined(separator: "\u{0}")
+        cacheKey = Data(SHA256.hash(data: Data(text.precomposedStringWithCanonicalMapping.utf8))).base64URL
+    }
+
+    static func canonical(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let original = parts.percentEncodedQueryItems else { return url }
+        let kept = original.filter { item in
+            let name = item.name.lowercased()
+            return !name.hasPrefix("utm_") && !["gclid", "fbclid", "msclkid", "dclid", "mc_cid", "mc_eid"].contains(name)
+        }
+        guard kept.count != original.count else { return url }
+        parts.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+        return parts.url ?? url
+    }
+
+    static func unique(_ items: [Article]) -> [Article] {
+        var urls = Set<URL>()
+        var content = Set<String>()
+        return items.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+            .filter { urls.insert($0.id).inserted && content.insert($0.cacheKey).inserted }
+    }
 }
 
 final class Feed: NSObject, XMLParserDelegate {

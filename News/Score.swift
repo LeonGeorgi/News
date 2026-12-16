@@ -77,12 +77,4 @@ struct Score: Codable {
         ("Auflösung der Sowjetunion 1991", 9.6),
         ("Beginn des Zweiten Weltkriegs 1939", 10.0)
     ]
-
-    static var saved: [String: Score] {
-        get {
-            guard let data = UserDefaults.standard.data(forKey: "scores") else { return [:] }
-            return (try? JSONDecoder().decode([String: Score].self, from: data)) ?? [:]
-        }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "scores") }
-    }
 }

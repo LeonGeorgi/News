@@ -164,11 +164,107 @@ final class NewsTests: XCTestCase {
     }
 
     private func readScore(_ json: String, complete: Bool = true, personal: Bool = false) async throws -> Score {
-        let event = try JSONEncoder().encode(["type": "response.output_text.delta", "delta": json])
-        return try await Score.read(AsyncStream<String> { stream in
+        let article = sample(1)
+        let batch = try ScoreBatch([article], profile: personal ? "Test" : "")
+        let output = #"{"results":[{"id":1,"score":\#(json)}]}"#
+        let scores = try await batch.read(stream(output, complete: complete)) { _ in }
+        return try XCTUnwrap(scores[article.cacheKey])
+    }
+
+    private func sample(_ index: Int) -> Article {
+        Article(id: URL(string: "https://example.org/\(index)")!, title: "Titel \(index)",
+                summary: "Meldung \(index)", date: Date(timeIntervalSince1970: 1000))
+    }
+
+    private func stream(_ output: String, complete: Bool = true) throws -> AsyncStream<String> {
+        let event = try JSONEncoder().encode(["type": "response.output_text.delta", "delta": output])
+        let end = #"data: {"type":"response.completed","response":{"usage":{"input_tokens":3000,"output_tokens":500,"total_tokens":3500,"input_tokens_details":{"cached_tokens":2048},"output_tokens_details":{"reasoning_tokens":100}}}}"#
+        return AsyncStream { stream in
             stream.yield("data: " + String(decoding: event, as: UTF8.self))
-            if complete { stream.yield(#"data: {"type":"response.completed"}"#) }
+            if complete { stream.yield(end) }
             stream.finish()
-        }, personal: personal)
+        }
+    }
+
+    func testStableBatchBody() throws {
+        let items = (1...11).map(sample)
+        let selected = NewsArchive().pending(items, hasProfile: true)
+        XCTAssertEqual(selected.count, 10)
+        XCTAssertThrowsError(try ScoreBatch(items, profile: ""))
+        let batch = try ScoreBatch(selected, profile: "Profiltext")
+        let body = try batch.body(model: "test")
+        XCTAssertEqual(body, try batch.body(model: "test"))
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let input = try XCTUnwrap(request["input"] as? [[String: String]])
+        XCTAssertEqual(input.count, 2)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self).components(separatedBy: "Profiltext").count, 2)
+        let content = try XCTUnwrap(input.last?["content"])
+        let data = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: [[String: Any]]])
+        XCTAssertEqual(data["articles"]?.compactMap { $0["id"] as? Int }, Array(1...10))
+        let single = try ScoreBatch([sample(1)], profile: "Profiltext").body(model: "test")
+        let other = try XCTUnwrap(JSONSerialization.jsonObject(with: single) as? [String: Any])
+        for key in ["instructions", "text", "prompt_cache_key"] {
+            XCTAssertEqual(request[key] as? NSObject, other[key] as? NSObject)
+        }
+    }
+
+    func testReorderedResultsAndTokenBreakdown() async throws {
+        let items = (1...10).map(sample)
+        let batch = try ScoreBatch(items, profile: "")
+        let rows = (1...10).reversed().map { id in
+            #"{"id":\#(id),"score":{"assessment":null,"reason":"Text \#(id)"}}"#
+        }
+        var tokens: TokenCounts?
+        let output = #"{"results":[\#(rows.joined(separator: ","))]}"#
+        let scores = try await batch.read(stream(output)) { tokens = $0 }
+        XCTAssertEqual(scores.count, 10)
+        for (index, article) in items.enumerated() {
+            XCTAssertEqual(scores[article.cacheKey]?.reason, "Text \(index + 1)")
+        }
+        XCTAssertEqual(tokens?.total, 3500)
+        XCTAssertEqual(tokens?.input_tokens_details?.cached_tokens, 2048)
+        XCTAssertEqual(tokens?.output_tokens_details?.reasoning_tokens, 100)
+    }
+
+    func testInvalidBatchIDsStillReportUsage() async throws {
+        let batch = try ScoreBatch([sample(1), sample(2)], profile: "")
+        for ids in [[1], [1, 1], [1, 3]] {
+            let rows = ids.map { #"{"id":\#($0),"score":{"assessment":null,"reason":"Test"}}"# }
+            let json = #"{"results":[\#(rows.joined(separator: ","))]}"#
+            var tokens: TokenCounts?
+            do {
+                _ = try await batch.read(stream(json)) { tokens = $0 }
+                XCTFail("Invalid IDs accepted")
+            } catch ChatError.response {}
+            XCTAssertEqual(tokens?.total, 3500)
+        }
+    }
+
+    func testDeduplicationAndPersistence() throws {
+        let first = sample(1)
+        let copy = Article(id: URL(string: "https://other.org/b")!, title: first.title,
+                           summary: first.summary, date: first.date)
+        let tracked = Article(id: URL(string: "https://example.org/1?utm_source=rss&fbclid=abc")!,
+                              title: first.title, summary: first.summary, date: first.date)
+        XCTAssertEqual(tracked.id, first.id)
+        XCTAssertEqual(Article.unique([first, tracked, copy, sample(2)]).count, 2)
+        XCTAssertEqual(Article.canonical(URL(string: "https://test.org/?id=5&utm_medium=a")!).absoluteString,
+                       "https://test.org/?id=5")
+
+        let updated = Article(id: first.id, title: first.title, summary: "Neue Fakten",
+                              date: first.date?.addingTimeInterval(10))
+        XCTAssertEqual(Article.unique([first, updated]).first?.summary, updated.summary)
+
+        var archive = NewsArchive()
+        archive.scores[first.id.absoluteString] = Score(reason: "Test", assessment: nil, value: nil)
+        XCTAssertTrue(archive.migrate([first]))
+        archive.requests.append(RequestUsage(model: "test", count: 1))
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try archive.save(to: url)
+        let restored = try NewsArchive.load(from: url)
+        XCTAssertEqual(restored.requests.first?.model, "test")
+        XCTAssertEqual(restored.pending([copy, tracked, updated], hasProfile: false).map(\.cacheKey),
+                       [updated.cacheKey])
     }
 }

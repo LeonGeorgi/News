@@ -18,21 +18,20 @@ struct NewsView: View {
     @State private var reading: Article?
     @State private var settings = false
     @State private var pending: Article?
-    @State private var scoring: URL?
-    @State private var scores = Score.saved
+    @State private var scoring = Set<URL>()
+    @State private var archive = NewsArchive()
+    @State private var loaded = false
     @State private var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
     @AppStorage("minimumScore") private var minimumScore = 0
     @State private var error: String?
 
     private var visibleArticles: [Article] {
         guard minimumScore > 0 else { return articles }
-        return articles.filter { (scores[$0.id.absoluteString]?.displayedValue ?? -1) >= minimumScore }
+        return articles.filter { (archive.scores[$0.cacheKey]?.displayedValue ?? -1) >= minimumScore }
     }
 
     private var nextBatch: [Article] {
-        Array(articles.lazy.filter { article in
-            self.scores[article.id.absoluteString]?.needsUpdate(hasProfile: !self.profile.isEmpty) ?? true
-        }.prefix(10))
+        archive.pending(articles, hasProfile: !profile.isEmpty)
     }
 
     var body: some View {
@@ -47,7 +46,7 @@ struct NewsView: View {
                     filterStatus
                 }
                 ForEach(visibleArticles) { article in
-                    ArticleRow(article: article, score: scores[article.id.absoluteString],
+                    ArticleRow(article: article, score: archive.scores[article.cacheKey],
                                scoring: scoring, hasProfile: !profile.isEmpty) {
                         reading = article
                     } rate: {
@@ -83,12 +82,15 @@ struct NewsView: View {
                         Text("Ab 7 · Gut informiert").tag(7)
                         Text("Ab 9 · Das Wichtigste").tag(9)
                     }
+                    if !nextBatch.isEmpty && scoring.isEmpty {
+                        batchAction
+                    }
                 } label: {
                     Label("Relevanz filtern", systemImage: minimumScore > 0
                           ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
                 Button("Einstellungen", systemImage: "gearshape") { settings = true }
-                    .disabled(scoring != nil)
+                    .disabled(!scoring.isEmpty)
             }
             .task(id: feeds) { await refresh() }
             .refreshable { await refresh() }
@@ -98,9 +100,10 @@ struct NewsView: View {
                 if let pending, chat.active != nil { rate([pending]) }
                 pending = nil
             }) {
-                SettingsView(feeds: $feeds, profile: $profile, chat: chat, wantsScore: pending != nil)
+                SettingsView(feeds: $feeds, profile: $profile, chat: chat,
+                             wantsScore: pending != nil, requests: archive.requests)
             }
-            .alert("Bewertung fehlgeschlagen", isPresented: .init(
+            .alert("News", isPresented: .init(
                 get: { error != nil }, set: { _ in error = nil }
             )) { Button("OK") {} } message: { Text(error ?? "") }
         }
@@ -110,14 +113,10 @@ struct NewsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Ab \(minimumScore)/10 · \(visibleArticles.count) von \(articles.count) Meldungen")
                 .font(.subheadline).foregroundStyle(.secondary)
-            if scoring != nil {
+            if !scoring.isEmpty {
                 HStack { ProgressView(); Text("Bewertung läuft …") }
             } else if !nextBatch.isEmpty {
-                if chat.active != nil {
-                    Button("Fehlende Bewertungen ergänzen (\(nextBatch.count))") { rate(nextBatch) }
-                } else {
-                    Button("ChatGPT verbinden") { settings = true }
-                }
+                batchAction
             } else if visibleArticles.isEmpty {
                 Button("Alle Meldungen anzeigen") { minimumScore = 0 }
             }
@@ -125,16 +124,40 @@ struct NewsView: View {
         .font(.footnote)
     }
 
+    @ViewBuilder private var batchAction: some View {
+        if chat.active != nil {
+            Button("Fehlende Bewertungen ergänzen (\(nextBatch.count))") { rate(nextBatch) }
+        } else {
+            Button("ChatGPT verbinden") { settings = true }
+        }
+    }
+
+    private func persist() {
+        guard loaded else { return }
+        do { try archive.save() }
+        catch { self.error = "Speichern fehlgeschlagen. \(error.localizedDescription)" }
+    }
+
     private func saveProfile() {
         profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaults = UserDefaults.standard
         guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
-        scores = scores.mapValues(\.withoutProfile)
-        Score.saved = scores
+        archive.scores = archive.scores.mapValues(\.withoutProfile)
+        persist()
         defaults.set(profile, forKey: "profile")
     }
 
     private func refresh() async {
+        if !loaded {
+            do {
+                archive = try NewsArchive.load()
+                loaded = true
+            } catch {
+                self.error = "Bewertungen konnten nicht geladen werden. \(error.localizedDescription)"
+                loading = false
+                return
+            }
+        }
         UserDefaults.standard.set(feeds, forKey: "feeds")
         loading = true
         var items: [Article] = []
@@ -145,25 +168,25 @@ struct NewsView: View {
             catch { failures.append(url.host ?? feed) }
         }
         guard !Task.isCancelled else { return }
-        var seen = Set<URL>()
-        articles = items.filter { seen.insert($0.id).inserted }
-            .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        articles = Article.unique(items)
+        if archive.migrate(items) { persist() }
         failedFeeds = failures
         loading = false
     }
 
     private func rate(_ items: [Article]) {
-        guard scoring == nil, let first = items.first else { return }
-        scoring = first.id
+        guard scoring.isEmpty, loaded else { return }
+        let pending = archive.pending(Article.unique(items), hasProfile: !profile.isEmpty)
+        guard !pending.isEmpty else { return }
+        scoring = Set(pending.map(\.id))
         Task {
-            defer { scoring = nil }
+            defer { scoring.removeAll() }
             do {
-                for article in items {
-                    scoring = article.id
-                    scores[article.id.absoluteString] = try await chat.score(article, profile: profile)
-                    Score.saved = scores
-                }
+                let batch = try ScoreBatch(pending, profile: profile)
+                let results = try await chat.score(batch) { archive.requests.append($0) }
+                archive.scores.merge(results) { _, new in new }
             } catch { self.error = error.localizedDescription }
+            persist()
         }
     }
 }
@@ -171,7 +194,7 @@ struct NewsView: View {
 private struct ArticleRow: View {
     let article: Article
     let score: Score?
-    let scoring: URL?
+    let scoring: Set<URL>
     let hasProfile: Bool
     let open: () -> Void
     let rate: () -> Void
@@ -200,13 +223,13 @@ private struct ArticleRow: View {
             if let score {
                 ScoreView(score: score, title: article.title)
             }
-            if scoring == article.id {
+            if scoring.contains(article.id) {
                 HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
             } else if score?.needsUpdate(hasProfile: hasProfile) ?? true {
                 Button(score == nil ? "Relevanz bewerten" : "Bewertung aktualisieren",
                        systemImage: "chart.bar", action: rate)
                     .buttonStyle(.borderless).font(.subheadline)
-                    .disabled(scoring != nil)
+                    .disabled(!scoring.isEmpty)
             }
         }
         .padding(.vertical, 10)

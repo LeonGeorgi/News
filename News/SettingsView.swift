@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Binding var profile: String
     let chat: ChatGPT
     let wantsScore: Bool
+    let requests: [RequestUsage]
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("planExplained") private var planExplained = false
@@ -43,6 +44,7 @@ struct SettingsView: View {
                         account = nil
                         login = true
                     }
+                    NavigationLink("Tokenverbrauch") { UsageView(requests: requests) }
                     if chat.active != nil {
                         Link("Nutzung verwalten", destination: URL(string: "https://chatgpt.com/settings/usage")!)
                         Button("Abmelden", role: .destructive) {
@@ -57,7 +59,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Relevanz")
                 } footer: {
-                    Text("Für eine Bewertung von 0 bis 10 werden Titel, Datum und Feed-Auszug an ChatGPT gesendet. Das verbraucht Kontingent deines Tarifs. Lesen ist ohne Anmeldung möglich.")
+                    Text("Pro Anfrage werden Titel, Datum und Feed-Auszüge von bis zu zehn Artikeln an ChatGPT gesendet. Das verbraucht Kontingent deines Tarifs. Lesen ist ohne Anmeldung möglich.")
                 }
 
                 Section {
