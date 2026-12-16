@@ -25,6 +25,18 @@ struct FeedIcon: View {
     }
 
     static func load(_ urls: [URL], fetch: (URLRequest) async throws -> (Data, URLResponse)) async -> UIImage? {
+        if let url = urls.first, url.scheme == "demo" {
+            let letter = url.lastPathComponent as NSString
+            let colors: [String:UIColor] = ["M":.systemRed,"S":.systemBlue,"W":.systemIndigo,"J":.systemPink,
+                                             "T":.black,"E":.systemTeal,"D":.systemGreen]
+            return UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { _ in
+                colors[letter as String]?.setFill()
+                UIRectFill(CGRect(x: 0, y: 0, width: 60, height: 60))
+                let attrs: [NSAttributedString.Key:Any] = [.font: UIFont.systemFont(ofSize: 42, weight: .heavy), .foregroundColor: UIColor.white]
+                let size = letter.size(withAttributes: attrs)
+                letter.draw(at: CGPoint(x: (60-size.width)/2, y: (60-size.height)/2), withAttributes: attrs)
+            }
+        }
         for url in urls {
             guard !Task.isCancelled else { break }
             let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 5)

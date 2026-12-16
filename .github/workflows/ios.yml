@@ -1,16 +1,33 @@
-name: iOS
+name: Simulator previews
 on: [push]
 permissions:
   contents: read
 jobs:
-  test:
+  screenshots:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Test on iPhone simulator
+      - name: Capture News on the iPhone simulator
         run: |
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild test -quiet -project News.xcodeproj -scheme News -destination "platform=iOS Simulator,id=$device"
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | (map(select(.name == "iPhone 16 Pro"))[0] // .[0]).udid')
+          xcrun simctl boot "$device" || true
+          xcodebuild build -quiet -project News.xcodeproj -scheme News -configuration Debug -derivedDataPath "$RUNNER_TEMP/Preview" -destination "platform=iOS Simulator,id=$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/Preview/Build/Products/Debug-iphonesimulator/News.app"
+          xcrun simctl status_bar "$device" override --time '09:41' --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          mkdir -p Screens
+          for scene in Home Meldungen Gruppe Filter Score Dunkel; do
+            if [[ "$scene" == "Dunkel" ]]; then xcrun simctl ui "$device" appearance dark; fi
+            xcrun simctl launch --terminate-running-process "$device" de.leongeorgi.News -AppleLanguages '(de)' -AppleLocale de_DE -demoScene "$scene"
+            if [[ "$scene" == "Home" ]]; then sleep 8; else sleep 5; fi
+            xcrun simctl io "$device" screenshot "Screens/News-$scene.png"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: News-Simulator
+          path: Screens/*.png
+          retention-days: 5

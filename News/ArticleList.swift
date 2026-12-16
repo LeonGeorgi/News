@@ -7,7 +7,7 @@ struct ArticleList: View {
     @AppStorage("minimumScore") private var minimumScore = 0
     @AppStorage("maximumScore") private var maximumScore = 10
     @AppStorage("readFilter") private var readFilter: ReadFilter = .all
-    @State private var showingFilter = false
+    @State private var showingFilter = Demo.scene == "Filter"
     @State private var reading: Article?
 
     private var range: ScoreRange {
@@ -148,7 +148,7 @@ private struct EventRow: View {
     let event: NewsEvent
     let reader: NewsReader
     let open: (Article) -> Void
-    @State private var expanded = false
+    @State private var expanded = Demo.scene == "Gruppe"
 
     var body: some View {
         let articles = [event.lead] + event.related

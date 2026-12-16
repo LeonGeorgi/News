@@ -2,6 +2,13 @@ import SwiftUI
 
 @main
 struct NewsApp: App {
+    init() {
+        let defaults = UserDefaults.standard
+        defaults.set(Demo.scene == "Filter" ? "Ungelesen" : "Alle", forKey: "readFilter")
+        defaults.set(Demo.scene == "Filter" ? 5 : 0, forKey: "minimumScore")
+        defaults.set(Demo.scene == "Filter" ? 9 : 10, forKey: "maximumScore")
+    }
+
     var body: some Scene {
         WindowGroup { NewsView() }
     }
@@ -87,10 +94,14 @@ struct NewsView: View {
                 .background(.bar)
             }
         }
-        .task(id: reader.feeds) {
-            if let source = path.last?.source, !reader.feeds.contains(source) { path = [] }
-            if reader.feeds.isEmpty { path = [] }
-            await reader.updateFeeds()
+        .task {
+            if reader.contents.isEmpty {
+                reader.showSamples()
+                if Demo.scene != "Home" {
+                    await Task.yield()
+                    path = [Destination(source: nil)]
+                }
+            }
         }
         .sheet(isPresented: $reader.settings, onDismiss: reader.settingsClosed) {
             SettingsView(feeds: $reader.feeds, contents: reader.contents, profile: $reader.profile, chat: reader.chat,

@@ -16,6 +16,12 @@ struct ScoreView: View {
                 .font(.subheadline)
             }
             .buttonStyle(.borderless)
+            .task {
+                if Demo.scene == "Score" && title.hasPrefix("Bahnstreik") {
+                    try? await Task.sleep(for: .seconds(1))
+                    showingDetails = true
+                }
+            }
             .sheet(isPresented: $showingDetails) {
                 ScoreDetails(title: title, assessment: assessment, reason: score.reason, best: best)
             }
