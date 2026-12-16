@@ -10,7 +10,7 @@ struct ArticleList: View {
     var body: some View {
         let articles = reader.articles(for: source)
         let visible = articles.filter {
-            minimumScore == 0 || (reader.archive.scores[$0.cacheKey]?.displayedValue ?? -1) >= minimumScore
+            minimumScore == 0 || (reader.score(for: $0)?.displayedValue ?? -1) >= minimumScore
         }
         let batch = reader.archive.pending(articles, hasProfile: !reader.profile.isEmpty)
         let sources = source.map { [$0] } ?? reader.feeds
@@ -25,18 +25,19 @@ struct ArticleList: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Ab \(minimumScore)/10 · \(visible.count) von \(articles.count) Meldungen")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    if !reader.scoring.isEmpty {
-                        HStack { ProgressView(); Text("Bewertung läuft …") }
-                    } else if !batch.isEmpty {
-                        batchAction(batch)
-                    } else if visible.isEmpty {
-                        Button("Alle Meldungen anzeigen") { minimumScore = 0 }
+                    if reader.scoring.isEmpty {
+                        if !batch.isEmpty {
+                            batchAction(batch)
+                        } else if visible.isEmpty {
+                            Button("Alle Meldungen anzeigen") { minimumScore = 0 }
+                        }
                     }
                 }
                 .font(.footnote)
             }
             ForEach(visible) { article in
-                ArticleRow(article: article, score: reader.archive.scores[article.cacheKey],
+                ArticleRow(article: article, score: reader.score(for: article),
+                           provisional: reader.previews[article.cacheKey] != nil,
                            scoring: reader.scoring, hasProfile: !reader.profile.isEmpty) {
                     reading = article
                 } rate: {
@@ -88,7 +89,8 @@ struct ArticleList: View {
 private struct ArticleRow: View {
     let article: Article
     let score: Score?
-    let scoring: Set<URL>
+    let provisional: Bool
+    let scoring: Set<String>
     let hasProfile: Bool
     let open: () -> Void
     let rate: () -> Void
@@ -117,7 +119,9 @@ private struct ArticleRow: View {
             if let score {
                 ScoreView(score: score, title: article.title)
             }
-            if scoring.contains(article.id) {
+            if provisional {
+                Text("Vorläufig").font(.caption).foregroundStyle(.secondary)
+            } else if scoring.contains(article.cacheKey) {
                 HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
             } else if score?.needsUpdate(hasProfile: hasProfile) ?? true {
                 Button(score == nil ? "Relevanz bewerten" : "Bewertung aktualisieren",

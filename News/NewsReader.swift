@@ -10,7 +10,8 @@ final class NewsReader {
     var failed = Set<String>()
     var settings = false
     var pending: Article?
-    var scoring = Set<URL>()
+    private(set) var scoring = Set<String>()
+    private(set) var previews: [String: Score] = [:]
     var archive = NewsArchive()
     var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
     var error: String?
@@ -23,6 +24,10 @@ final class NewsReader {
     func articles(for source: String?) -> [Article] {
         if let source { return contents[source]?.articles ?? [] }
         return Article.unique(feeds.flatMap { contents[$0]?.articles ?? [] })
+    }
+
+    func score(for article: Article) -> Score? {
+        previews[article.cacheKey] ?? archive.scores[article.cacheKey]
     }
 
     func isLoading(_ source: String) -> Bool {
@@ -96,12 +101,17 @@ final class NewsReader {
         }
         let pending = archive.pending(Article.unique(items), hasProfile: !profile.isEmpty)
         guard !pending.isEmpty else { return }
-        scoring = Set(pending.map(\.id))
+        scoring = Set(pending.map(\.cacheKey))
         Task {
-            defer { scoring.removeAll() }
+            defer {
+                previews.removeAll()
+                scoring.removeAll()
+            }
             do {
                 let batch = try ScoreBatch(pending, profile: profile)
-                let results = try await chat.score(batch) { self.archive.requests.append($0) }
+                let results = try await chat.score(batch, preview: { self.previews = $0 }) {
+                    self.archive.requests.append($0)
+                }
                 archive.scores.merge(results) { _, new in new }
             } catch { self.error = error.localizedDescription }
             persist()

@@ -204,7 +204,7 @@ final class NewsTests: XCTestCase {
         let article = sample(1)
         let batch = try ScoreBatch([article], profile: personal ? "Test" : "")
         let output = #"{"results":[{"id":1,"score":\#(json)}]}"#
-        let scores = try await batch.read(stream(output, complete: complete)) { _ in }
+        let scores = try await batch.read(stream(output, complete: complete), usage: { _ in })
         return try XCTUnwrap(scores[article.cacheKey])
     }
 
@@ -213,14 +213,69 @@ final class NewsTests: XCTestCase {
                 summary: "Meldung \(index)", date: Date(timeIntervalSince1970: 1000))
     }
 
+    private func delta(_ text: String) throws -> String {
+        let event = try JSONEncoder().encode(["type": "response.output_text.delta", "delta": text])
+        return "data: " + String(decoding: event, as: UTF8.self)
+    }
+
+    private let end = #"data: {"type":"response.completed","response":{"usage":{"input_tokens":3000,"output_tokens":500,"total_tokens":3500,"input_tokens_details":{"cached_tokens":2048},"output_tokens_details":{"reasoning_tokens":100}}}}"#
+
     private func stream(_ output: String, complete: Bool = true) throws -> AsyncStream<String> {
-        let event = try JSONEncoder().encode(["type": "response.output_text.delta", "delta": output])
-        let end = #"data: {"type":"response.completed","response":{"usage":{"input_tokens":3000,"output_tokens":500,"total_tokens":3500,"input_tokens_details":{"cached_tokens":2048},"output_tokens_details":{"reasoning_tokens":100}}}}"#
+        let line = try delta(output)
         return AsyncStream { stream in
-            stream.yield("data: " + String(decoding: event, as: UTF8.self))
-            if complete { stream.yield(end) }
+            stream.yield(line)
+            if complete { stream.yield(self.end) }
             stream.finish()
         }
+    }
+
+    @MainActor
+    func testPreviewAppearsBeforeTheNextArticleAndBeforeCompletion() async throws {
+        let items = [sample(1), sample(2)]
+        let batch = try ScoreBatch(items, profile: "")
+        let (lines, sender) = AsyncStream<String>.makeStream()
+        let appeared = expectation(description: "Second article was rated first")
+        var counts: [Int] = []
+        let reading = Task {
+            try await batch.read(lines, preview: { previews in
+                counts.append(previews.count)
+                if previews.count == 1 {
+                    XCTAssertEqual(previews[items[1].cacheKey]?.displayedValue, 8)
+                    XCTAssertNil(previews[items[0].cacheKey])
+                    appeared.fulfill()
+                }
+            }, usage: { _ in })
+        }
+
+        let first = #"""
+        {"results":[{"id":2,"score":{"assessment":{"reach":9,"depth":7,"duration":8,"structure":8,
+        "uniqueness":7,"confidence":"mittel","current":{"impact":0,"context":0,"urgency":0,"scope":0,
+        "decisions":0}},"reason":"Klammern }{, \"Zitat\" und \\ in 東京."}}
+        """#
+        for character in first { sender.yield(try delta(String(character))) }
+        await fulfillment(of: [appeared], timeout: 5)
+        XCTAssertEqual(counts, [1])
+        sender.yield(try delta(#",{"id":1,"score":{"assessment":null,"reason":"Unklar."}}]}"#))
+        sender.yield(end)
+        sender.finish()
+        let results = try await reading.value
+        XCTAssertEqual(counts, [1, 2])
+        XCTAssertEqual(results[items[1].cacheKey]?.reason, "Klammern }{, \"Zitat\" und \\ in 東京.")
+        XCTAssertEqual(results[items[0].cacheKey]?.reason, "Unklar.")
+    }
+
+    @MainActor
+    func testInterruptedStreamOnlyPreviewsCompleteItems() async throws {
+        let batch = try ScoreBatch([sample(1), sample(2)], profile: "")
+        let prefix = #"{"results":[{"id":1,"score":{"assessment":null,"reason":"Unklar."}},{"id":2,"score":{"reason":"Halb"#
+        var previewCount = 0
+        do {
+            _ = try await batch.read(stream(prefix, complete: false), preview: {
+                previewCount = $0.count
+            }, usage: { _ in })
+            XCTFail("An interrupted stream must not return final scores")
+        } catch ChatError.response {}
+        XCTAssertEqual(previewCount, 1)
     }
 
     func testStableBatchBody() throws {
@@ -245,6 +300,7 @@ final class NewsTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testReorderedResultsAndTokenBreakdown() async throws {
         let items = (1...10).map(sample)
         let batch = try ScoreBatch(items, profile: "")
@@ -253,7 +309,11 @@ final class NewsTests: XCTestCase {
         }
         var tokens: TokenCounts?
         let output = #"{"results":[\#(rows.joined(separator: ","))]}"#
-        let scores = try await batch.read(stream(output)) { tokens = $0 }
+        var progress: [Int] = []
+        let scores = try await batch.read(stream(output), preview: {
+            progress.append($0.count)
+        }, usage: { tokens = $0 })
+        XCTAssertEqual(progress, Array(1...10))
         XCTAssertEqual(scores.count, 10)
         for (index, article) in items.enumerated() {
             XCTAssertEqual(scores[article.cacheKey]?.reason, "Text \(index + 1)")
@@ -263,17 +323,20 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(tokens?.output_tokens_details?.reasoning_tokens, 100)
     }
 
+    @MainActor
     func testInvalidBatchIDsStillReportUsage() async throws {
         let batch = try ScoreBatch([sample(1), sample(2)], profile: "")
         for ids in [[1], [1, 1], [1, 3]] {
             let rows = ids.map { #"{"id":\#($0),"score":{"assessment":null,"reason":"Test"}}"# }
             let json = #"{"results":[\#(rows.joined(separator: ","))]}"#
             var tokens: TokenCounts?
+            var updates = 0
             do {
-                _ = try await batch.read(stream(json)) { tokens = $0 }
+                _ = try await batch.read(stream(json), preview: { _ in updates += 1 }, usage: { tokens = $0 })
                 XCTFail("Invalid IDs accepted")
             } catch ChatError.response {}
             XCTAssertEqual(tokens?.total, 3500)
+            XCTAssertEqual(updates, 1)
         }
     }
 

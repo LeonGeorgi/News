@@ -72,6 +72,19 @@ struct NewsView: View {
                 Text("Gib die HTTPS-Adresse des RSS- oder Atom-Feeds ein.")
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !reader.scoring.isEmpty {
+                let count = reader.previews.count
+                let total = reader.scoring.count
+                ProgressView(value: Double(count), total: Double(total)) {
+                    Text("\(count) von \(total) bewertet")
+                        .font(.subheadline.weight(.medium)).monospacedDigit()
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+        }
         .task(id: reader.feeds) {
             if let source = path.last?.source, !reader.feeds.contains(source) { path = [] }
             if reader.feeds.isEmpty { path = [] }

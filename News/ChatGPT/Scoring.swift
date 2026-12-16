@@ -120,31 +120,78 @@ struct ScoreBatch {
         let results: [Item]
     }
 
-    private func scores(from output: String) throws -> [String: Score] {
-        let items = try JSONDecoder().decode(Output.self, from: Data(output.utf8)).results
+    // The outer object contains one results array. Only its direct children are scores.
+    private struct OutputBuffer {
+        private(set) var data = Data()
+        private var start = 0
+        private var depth = 0
+        private var quoted = false
+        private var escaped = false
+
+        mutating func append(_ delta: String) -> [Data] {
+            var items: [Data] = []
+            for byte in delta.utf8 {
+                data.append(byte)
+                if escaped {
+                    escaped = false
+                } else if quoted && byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    quoted.toggle()
+                } else if !quoted {
+                    if byte == UInt8(ascii: "{") {
+                        depth += 1
+                        if depth == 2 { start = data.count - 1 }
+                    } else if byte == UInt8(ascii: "}") {
+                        if depth == 2 { items.append(data.subdata(in: start..<data.count)) }
+                        depth -= 1
+                    }
+                }
+            }
+            return items
+        }
+    }
+
+    private func key(for item: Output.Item) throws -> String {
+        guard (1...articles.count).contains(item.id) else { throw ChatError.response }
+        try item.score.validate(personal: personal)
+        return articles[item.id - 1].cacheKey
+    }
+
+    private func scores(from data: Data) throws -> [String: Score] {
+        let items = try JSONDecoder().decode(Output.self, from: data).results
         guard items.count == articles.count else { throw ChatError.response }
         var scores: [String: Score] = [:]
         for item in items {
-            guard (1...articles.count).contains(item.id) else { throw ChatError.response }
-            let key = articles[item.id - 1].cacheKey
+            let key = try key(for: item)
             guard scores[key] == nil else { throw ChatError.response }
-            try item.score.validate(personal: personal)
             scores[key] = item.score
         }
         return scores
     }
 
-    func read<Lines: AsyncSequence>(_ lines: Lines, usage: (TokenCounts?) -> Void) async throws -> [String: Score]
-        where Lines.Element == String {
-        var output = ""
+    func read<Lines: AsyncSequence>(
+        _ lines: Lines,
+        preview: @MainActor ([String: Score]) -> Void = { _ in },
+        usage: (TokenCounts?) -> Void
+    ) async throws -> [String: Score] where Lines.Element == String {
+        let decoder = JSONDecoder()
+        var output = OutputBuffer()
+        var previews: [String: Score] = [:]
         for try await line in lines where line.hasPrefix("data: ") {
-            let data = Data(line.dropFirst(6).utf8)
-            let event = try JSONDecoder().decode(Event.self, from: data)
+            let event = try decoder.decode(Event.self, from: Data(line.dropFirst(6).utf8))
             switch event.type {
-            case "response.output_text.delta": output += event.delta ?? ""
+            case "response.output_text.delta":
+                for data in output.append(event.delta ?? "") {
+                    guard let item = try? decoder.decode(Output.Item.self, from: data),
+                          let key = try? key(for: item), previews[key] == nil else { continue }
+                    previews[key] = item.score
+                    await preview(previews)
+                }
             case "response.completed":
                 usage(event.response?.usage)
-                return try scores(from: output)
+                try Task.checkCancellation()
+                return try scores(from: output.data)
             case "response.failed", "response.incomplete", "error":
                 usage(event.response?.usage)
                 throw ChatError.api(event.response?.error?.code ?? event.code)
@@ -168,7 +215,8 @@ struct ScoreBatch {
 }
 
 extension ChatGPT {
-    func score(_ batch: ScoreBatch, report: (RequestUsage) -> Void) async throws -> [String: Score] {
+    func score(_ batch: ScoreBatch, preview: @MainActor ([String: Score]) -> Void,
+               report: (RequestUsage) -> Void) async throws -> [String: Score] {
         let token = try await accessToken()
         let model = try await availableModel(token)
         var request = URLRequest(url: OAuth.resource.appending(path: "responses"))
@@ -181,7 +229,7 @@ extension ChatGPT {
         defer { report(entry) }
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         try check(response)
-        let results = try await batch.read(bytes.lines) { entry.tokens = $0 }
+        let results = try await batch.read(bytes.lines, preview: preview) { entry.tokens = $0 }
         entry.success = true
         return results
     }
