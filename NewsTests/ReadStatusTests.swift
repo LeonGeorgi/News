@@ -42,17 +42,17 @@ final class ReadStatusTests: XCTestCase {
         let other = article("c.de/3", "Streik in einem anderen Land.")
         let all = [update, first, other]
         let ids = [update.cacheKey: first.cacheKey]
-        reader.archive.scores[first.cacheKey] = Score(reason: "Test", assessment: nil, value: 9)
-        reader.archive.scores[update.cacheKey] = Score(reason: "Test", assessment: nil, value: 6)
+        reader.archive.scores[first.cacheKey] = Score(reason: "Test", value: 9)
+        reader.archive.scores[update.cacheKey] = Score(reason: "Test", value: 6)
         XCTAssertEqual(reader.unreadCount(in: all), 3)
         reader.setRead(true, for: [first])
         XCTAssertEqual(reader.filtered(all, by: .all).count, 3)
         XCTAssertEqual(reader.filtered(all, by: .read).map(\.id), [first.id])
         let unread = reader.filtered(all, by: .unread)
         XCTAssertEqual(unread.map(\.id), [update.id, other.id])
-        let visible = unread.filter { ScoreRange(5, 10).includes(reader.score(for: $0)?.displayedValue) }
+        let visible = unread.filter { ScoreRange(5, 10).includes(reader.score(for: $0)?.value) }
         let event = try XCTUnwrap(NewsEvent.group(visible, ids: ids, sources: [:]) {
-            reader.score(for: $0)?.displayedValue
+            reader.score(for: $0)?.value
         }.first)
         XCTAssertEqual(event.id, first.cacheKey)
         XCTAssertEqual(event.lead.id, update.id)

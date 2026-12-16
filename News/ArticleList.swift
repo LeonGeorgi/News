@@ -23,12 +23,13 @@ struct ArticleList: View {
         let filter = range
         let matching = reader.filtered(articles, by: readFilter)
         let visible = filter == .all ? matching : matching.filter {
-            filter.includes(reader.score(for: $0)?.displayedValue)
+            filter.includes(reader.score(for: $0)?.value)
         }
         let active = [readFilter == .all ? nil : readFilter.rawValue, filter == .all ? nil : filter.label]
             .compactMap { $0 }.joined(separator: " · ")
-        let count = "\(visible.count) von \(articles.count) Meldungen"
-        let batch = reader.archive.pending(matching, hasProfile: !reader.profile.isEmpty)
+        let events = reader.events(for: visible, in: source)
+        let count = "\(events.count) \(events.count == 1 ? "Ereignis" : "Ereignisse") · \(visible.count) Artikel"
+        let batch = reader.archive.pending(matching)
         let sources = source.map { [$0] } ?? reader.feeds
         let failures = sources.filter { reader.failed.contains($0) }
         return List {
@@ -40,9 +41,12 @@ struct ArticleList: View {
             if !active.isEmpty && !showingFilter && !articles.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("\(active) · \(count)").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(active).fontWeight(.medium)
+                            Text(count).font(.footnote).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button("Alle") {
+                        Button("Zurücksetzen") {
                             readFilter = .all
                             range = .all
                         }
@@ -61,8 +65,8 @@ struct ArticleList: View {
                     ContentUnavailableView("Keine passenden Meldungen", systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
-            ForEach(reader.events(for: visible, in: source)) { event in
-                EventRow(event: event, reader: reader) { article in
+            ForEach(events) { event in
+                EventRow(event: event, reader: reader, readFilter: readFilter) { article in
                     reading = article
                     if !reader.isRead(article) { reader.setRead(true, for: [article]) }
                 }
@@ -94,15 +98,13 @@ struct ArticleList: View {
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
             }
-            Button("Einstellungen", systemImage: "gearshape") { reader.settings = true }
-                .disabled(!reader.scoring.isEmpty)
         }
         .refreshable { await reader.refresh(source) }
         .sheet(item: $reading) { Safari(url: $0.id) }
     }
 
     private func filterPanel(count: String, batch: [Article]) -> some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 10) {
             Picker("Lesestatus", selection: $readFilter) {
                 ForEach(ReadFilter.allCases, id: \.self) { status in
                     Text(status.rawValue).tag(status)
@@ -110,9 +112,9 @@ struct ArticleList: View {
             }
             .pickerStyle(.segmented)
             HStack {
-                Text(range.label).font(.headline)
+                Text(range.label).font(.subheadline.bold())
                 Spacer()
-                Text(count).font(.subheadline).foregroundStyle(.secondary)
+                Text(count).font(.footnote).foregroundStyle(.secondary)
             }
             .monospacedDigit()
             ScoreRangeSlider(selection: Binding(get: { range }, set: { range = $0 }))
@@ -147,6 +149,7 @@ struct ArticleList: View {
 private struct EventRow: View {
     let event: NewsEvent
     let reader: NewsReader
+    let readFilter: ReadFilter
     let open: (Article) -> Void
     @State private var expanded = false
 
@@ -154,38 +157,45 @@ private struct EventRow: View {
         let articles = [event.lead] + event.related
         let unread = reader.unreadCount(in: articles)
         let grouped = articles.count > 1
-        VStack(alignment: .leading, spacing: 12) {
-            row(event.lead)
+        VStack(alignment: .leading, spacing: 0) {
+            row(event.lead, compact: false)
             if grouped {
+                let others = event.related.count
+                let left = reader.unreadCount(in: event.related)
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 3) {
-                            ForEach(event.sources.prefix(4), id: \.self) { source in
-                                FeedIcon(urls: reader.contents[source]?.iconURLs ?? [], size: 18)
-                            }
+                    HStack(spacing: 6) {
+                        Text(others == 1 ? "1 weiterer Artikel" : "\(others) weitere Artikel")
+                        if readFilter == .all && left > 0 {
+                            Text("· \(left) ungelesen")
+                                .foregroundStyle(reader.isRead(event.lead) ? Color.accentColor : Color.secondary)
                         }
-                        let count = unread > 0 && unread < articles.count
-                            ? "\(unread) von \(articles.count) ungelesen" : "\(articles.count) Artikel"
-                        Text("\(count) · \(event.sources.count) \(event.sources.count == 1 ? "Quelle" : "Quellen")")
+                        Image(systemName: "chevron.down")
+                            .font(.caption.bold())
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
                         Spacer()
-                        Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0))
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
-                .accessibilityValue(expanded ? "Ausgeklappt" : "Eingeklappt")
+                .buttonStyle(.plain)
                 if expanded {
-                    ForEach(event.related) { article in
-                        Divider()
-                        row(article)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(event.related) { article in
+                            row(article, compact: true).padding(.bottom, 8)
+                        }
+                    }
+                    .padding(.leading, 24)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Color(.separator)).frame(width: 2)
                     }
                 }
             }
         }
-        .padding(.vertical, 10)
+        .listRowInsets(EdgeInsets(top: 5, leading: 24, bottom: grouped && !expanded ? 2 : 16, trailing: 20))
         .swipeActions(edge: .trailing, allowsFullSwipe: !grouped) {
             let label = unread > 0 ? "Als gelesen" : "Als ungelesen"
             Button(grouped ? "Alle \(label.lowercased())" : label,
@@ -196,13 +206,17 @@ private struct EventRow: View {
         }
     }
 
-    private func row(_ article: Article) -> some View {
-        ArticleRow(article: article, reader: reader) { open(article) }
+    private func row(_ article: Article, compact: Bool) -> some View {
+        let source = event.sources[article.id]
+        return ArticleRow(article: article, feed: source.flatMap { reader.contents[$0] },
+                          compact: compact, reader: reader) { open(article) }
     }
 }
 
 private struct ArticleRow: View {
     let article: Article
+    let feed: FeedContent?
+    let compact: Bool
     let reader: NewsReader
     let open: () -> Void
 
@@ -210,24 +224,49 @@ private struct ArticleRow: View {
         let read = reader.isRead(article)
         let score = reader.score(for: article)
         let action = read ? "Als ungelesen markieren" : "Als gelesen markieren"
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                FeedIcon(urls: feed?.iconURLs ?? [], size: 16)
+                Text(feed?.title ?? article.publisher)
+                    .font(.footnote.weight(.medium)).lineLimit(1)
+                if let date = article.date {
+                    TimelineView(.everyMinute) { context in
+                        Text(context.date.timeIntervalSince(date) < 60 ? "gerade eben" :
+                             date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+                    }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if let score {
+                    ScoreView(score: score, title: article.title)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if reader.scoring.contains(article.cacheKey) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Bewerten", systemImage: "chart.bar") { reader.rate([article]) }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                        .layoutPriority(1)
+                        .disabled(!reader.scoring.isEmpty)
+                }
+            }
+            .frame(minHeight: 44)
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        if !read {
-                            Circle().fill(.blue).frame(width: 8, height: 8).accessibilityHidden(true)
-                        }
-                        Text(article.publisher)
-                        Spacer()
-                        if let date = article.date { Text(date, style: .relative) }
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
                     Text(article.title)
-                        .font(.system(.title3, design: .serif, weight: read ? .regular : .semibold))
-                    if !article.summary.isEmpty {
+                        .font(.system(compact ? .body : .title3, design: .serif, weight: read ? .regular : .semibold))
+                        .foregroundStyle(read ? Color.primary.opacity(0.68) : Color.primary)
+                        .overlay(alignment: .topLeading) {
+                            if !read {
+                                Circle().fill(.blue).frame(width: 8, height: 8)
+                                    .offset(x: -16, y: compact ? 6 : 8).accessibilityHidden(true)
+                            }
+                        }
+                    if !compact && !read && !article.summary.isEmpty && article.summary != article.title {
                         Text(article.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .multilineTextAlignment(.leading)
                 .contentShape(Rectangle())
             }
@@ -240,18 +279,8 @@ private struct ArticleRow: View {
                 }
             }
 
-            if let score {
-                ScoreView(score: score, title: article.title)
-            }
             if reader.previews[article.cacheKey] != nil {
                 Text("Vorläufig").font(.caption).foregroundStyle(.secondary)
-            } else if reader.scoring.contains(article.cacheKey) {
-                HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
-            } else if score?.needsUpdate(hasProfile: !reader.profile.isEmpty) ?? true {
-                Button(score == nil ? "Relevanz bewerten" : "Bewertung aktualisieren",
-                       systemImage: "chart.bar") { reader.rate([article]) }
-                    .buttonStyle(.borderless).font(.subheadline)
-                    .disabled(!reader.scoring.isEmpty)
             }
         }
     }

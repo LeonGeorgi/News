@@ -26,17 +26,23 @@ struct NewsView: View {
                             HStack {
                                 Label("Alle Meldungen", systemImage: "newspaper").font(.headline)
                                 Spacer()
-                                unreadBadge(reader.articles(for: nil))
+                                unreadBadge(reader.articles(for: nil), total: true)
                             }
                         }
                     }
-                    Section("Meine Feeds") {
+                    Section {
                         ForEach(reader.feeds, id: \.self) { source in
                             NavigationLink(value: Destination(source: source)) {
                                 feedRow(source)
                             }
                         }
                         .onDelete { reader.feeds.remove(atOffsets: $0) }
+                    } header: {
+                        HStack {
+                            Text("Meine Feeds")
+                            Spacer()
+                            Text("Ungelesen")
+                        }
                     }
                 }
             }
@@ -105,11 +111,13 @@ struct NewsView: View {
         Feed.newAddress(address, excluding: reader.feeds)
     }
 
-    @ViewBuilder private func unreadBadge(_ articles: [Article]) -> some View {
+    @ViewBuilder private func unreadBadge(_ articles: [Article], total: Bool = false) -> some View {
         let count = reader.unreadCount(in: articles)
         if count > 0 {
-            Text("\(count) ungelesen")
-                .font(.subheadline.monospacedDigit()).foregroundStyle(.tint)
+            Text(total ? "\(count) ungelesen" : "\(count)")
+                .font(.subheadline.monospacedDigit().weight(.medium))
+                .foregroundStyle(total ? Color.accentColor : Color.secondary)
+                .accessibilityLabel("\(count) ungelesen")
                 .fixedSize(horizontal: true, vertical: false)
         } else if !articles.isEmpty {
             Image(systemName: "checkmark").foregroundStyle(.secondary)
@@ -120,17 +128,16 @@ struct NewsView: View {
     private func feedRow(_ source: String) -> some View {
         let feed = reader.contents[source]
         let title = reader.title(for: source)
-        let url = URL(string: source)
         let sameTitle = reader.feeds.contains { $0 != source && reader.title(for: $0) == title }
         return HStack(spacing: 12) {
-            FeedIcon(urls: feed?.iconURLs ?? [])
+            FeedIcon(urls: feed?.iconURLs ?? [], size: 24)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline).lineLimit(2)
+                Text(title).font(.body).lineLimit(2)
                 if reader.failed.contains(source) {
                     Label("Aktualisierung fehlgeschlagen", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text(sameTitle || feed?.title == nil ? source : (url?.host ?? source))
+                } else if sameTitle {
+                    Text(source)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
@@ -141,6 +148,6 @@ struct NewsView: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
 }

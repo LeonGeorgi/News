@@ -64,22 +64,18 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField("Wohnort, Beruf oder konkrete Pläne", text: $profile, axis: .vertical)
+                    TextField("Wohnort, Beruf, Interessen oder Pläne", text: $profile, axis: .vertical)
                         .lineLimit(2...5)
                 } header: {
                     Text("Persönliches Profil (optional)")
                 } footer: {
-                    Text("Dein Profil wird lokal gespeichert und bei jeder Bewertung an ChatGPT gesendet. Lass das Feld leer, um persönliche Relevanz auszuschalten. Änderungen entfernen bisherige persönliche Teilwerte.")
+                    Text("Das optionale Profil wird lokal gespeichert und einmal pro Anfrage mitgesendet. Änderst du es, werden die bisherigen Scores zurückgesetzt. Du kannst die Artikel dann neu bewerten.")
                 }
 
                 Section {
-                    ForEach([Rubric.current, .history, .personal]) { rubric in
-                        NavigationLink(rubric.title) { ScaleView(rubric: rubric) }
-                    }
-                } header: {
-                    Text("Bewertungsskalen")
+                    NavigationLink("Bewertungsskala") { ScaleView() }
                 } footer: {
-                    Text("Der höchste Teilwert entscheidet. Der Filter nutzt den gerundeten Wert aus der Liste.")
+                    Text("Ein Score von 0 bis 10 bewertet den Informationsgewinn der Meldung. Der Filter verwendet diesen Wert direkt.")
                 }
 
                 Section("Feeds") {

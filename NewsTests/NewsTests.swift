@@ -127,8 +127,8 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(reader.articles(for: b).map(\.id), [copy.id, sample(3).id])
         XCTAssertEqual(reader.articles(for: nil).count, 3)
 
-        reader.archive.scores[shared.cacheKey] = Score(reason: "Test", assessment: nil, value: nil)
-        let batch = reader.archive.pending(reader.articles(for: b), hasProfile: false)
+        reader.archive.scores[shared.cacheKey] = Score(reason: "Test", value: nil)
+        let batch = reader.archive.pending(reader.articles(for: b))
         XCTAssertEqual(batch.map(\.id), [sample(3).id])
         reader.feeds = [b]
         XCTAssertEqual(reader.articles(for: nil).count, 2)
@@ -158,145 +158,118 @@ final class NewsTests: XCTestCase {
         XCTFail("Missing callback")
     }
 
-    func testScalesMatchInstructionsAndSchema() throws {
-        let general = Score.instructions(personal: false)
-        let personal = Score.instructions(personal: true)
+    func testSingleScaleMatchesInstructionsAndSchema() throws {
+        let prompt = Score.instructions
+        XCTAssertTrue(prompt.contains(Score.question))
+        XCTAssertTrue(prompt.contains(Score.principle))
+        XCTAssertTrue(prompt.contains("historische Bedeutung"))
+        XCTAssertEqual(Score.levels.count, 11)
+        for (index, label) in Score.levels.enumerated() {
+            XCTAssertTrue(prompt.contains("\(index) \(label)"))
+        }
+
         typealias Schema = [String: Any]
-        let schema = try XCTUnwrap(Score.format(personal: true)["schema"] as? Schema)
+        let schema = try XCTUnwrap(Score.format["schema"] as? Schema)
         let results = try XCTUnwrap((schema["properties"] as? [String: Schema])?["results"])
         let item = try XCTUnwrap(results["items"] as? Schema)
         let fields = try XCTUnwrap(item["properties"] as? [String: Schema])
-        let options = try XCTUnwrap(fields["assessment"]?["anyOf"] as? [Schema])
-        let points = try XCTUnwrap(options.first?["properties"] as? [String: Schema])
+        XCTAssertEqual(Set(fields.keys), ["id", "score", "reason"])
         XCTAssertEqual(fields["id"]?["maximum"] as? Int, ScoreBatch.limit)
-        XCTAssertEqual(points["personalReason"]?["type"] as? [String], ["string", "null"])
-        let generalSchema = try JSONSerialization.data(withJSONObject: Score.format(personal: false))
-        for rubric in [Rubric.current, .history, .personal] {
-            XCTAssertEqual(rubric.criteria.map(\.weight).reduce(0, +), 100)
-            let order = rubric.criteria.map(\.id).joined(separator: ",")
-            XCTAssertTrue(personal.contains("\(rubric.id) [\(order)]"))
-            XCTAssertEqual(points[rubric.id]?["type"] as? String, "array")
-            XCTAssertEqual(points[rubric.id]?["minItems"] as? Int, rubric.criteria.count)
-            XCTAssertEqual(points[rubric.id]?["maxItems"] as? Int, rubric.criteria.count)
-            for criterion in rubric.criteria {
-                XCTAssertEqual(criterion.levels.count, 11)
-                XCTAssertEqual(Set(criterion.levels).count, 11)
-                XCTAssertTrue(personal.contains(criterion.instructions))
-                XCTAssertEqual(general.contains(criterion.instructions), rubric.id != "personal")
-            }
+        XCTAssertEqual(fields["score"]?["minimum"] as? Int, 0)
+        XCTAssertEqual(fields["score"]?["maximum"] as? Int, 10)
+        XCTAssertEqual(fields["score"]?["type"] as? [String], ["integer", "null"])
+    }
+
+    func testNoProfileSendsOnlyInstructionsAndArticles() throws {
+        let body = try ScoreBatch([sample(1)], profile: "").body(model: "test")
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let input = try XCTUnwrap(request["input"] as? [[String: Any]])
+        XCTAssertEqual(input.compactMap { $0["role"] as? String }, ["developer", "user"])
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("\"profile\""))
+    }
+
+    @MainActor
+    func testChangingProfileInvalidatesScoresButKeepsUsageAndReadStatus() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Tokio", forKey: "profile")
+        let reader = NewsReader(defaults: defaults)
+        let article = sample(1)
+        reader.setRead(true, for: [article])
+        reader.archive.requests.append(RequestUsage(model: "test", count: 1))
+        for profile in ["Kyoto", ""] {
+            reader.archive.scores[article.cacheKey] = Score(reason: "Test", value: 9)
+            reader.profile += " "
+            reader.settingsClosed()
+            XCTAssertEqual(reader.score(for: article)?.value, 9)
+            reader.profile = profile
+            reader.settingsClosed()
+            XCTAssertNil(reader.score(for: article))
+            XCTAssertEqual(reader.archive.pending([article]).count, 1)
+            XCTAssertEqual(reader.archive.requests.count, 1)
+            XCTAssertTrue(reader.isRead(article))
+            XCTAssertEqual(defaults.string(forKey: "profile"), profile)
         }
-        XCTAssertFalse(String(decoding: generalSchema, as: UTF8.self).contains("\"personal\""))
-        for reference in Score.references { XCTAssertTrue(general.contains(reference.title)) }
     }
 
-    func testWeightsAndMaximum() {
-        XCTAssertEqual(Rubric.history.criteria.map(\.id), ["reach", "depth", "duration", "structure", "uniqueness"])
-        XCTAssertEqual(Rubric.history.criteria.map(\.weight), [20, 25, 25, 20, 10])
-        XCTAssertEqual(Rubric.current.criteria.map(\.weight), [30, 25, 20, 15, 10])
-        XCTAssertEqual(Rubric.personal.criteria.map(\.weight), [40, 40, 20])
-        for confidence in Score.Confidence.allCases {
-            var assessment = Score.Assessment(reach: 9, depth: 7, duration: 8, structure: 8,
-                                              uniqueness: 7, confidence: confidence)
-            assessment.current = ["impact": 3, "context": 2, "urgency": 1, "scope": 4, "decisions": 5]
-            XCTAssertEqual(assessment.best?.total, 7.85)
-            XCTAssertEqual(assessment.best?.id, "history")
-            assessment.current = ["impact": 10, "context": 8, "urgency": 10, "scope": 6, "decisions": 8]
-            XCTAssertEqual(assessment.best?.total, 8.7)
-            XCTAssertEqual(assessment.best?.id, "current")
-        }
-    }
-
-    func testProfileIsOptionalAndCanBeRemoved() async throws {
-        let json = """
-        {"id":1,"assessment":{"history":[1,2,3,4,5],"confidence":"mittel","current":[3,2,1,4,5],
-          "personal":[9,8,10],"personalReason":"Direkte Folgen."},"reason":"Eine neue Regel."}
-        """
-        let score = try await readScore(json, personal: true)
-        XCTAssertEqual(score.assessment?.history, ["reach": 1, "depth": 2, "duration": 3, "structure": 4, "uniqueness": 5])
-        XCTAssertEqual(score.assessment?.current, ["impact": 3, "context": 2, "urgency": 1, "scope": 4, "decisions": 5])
-        XCTAssertEqual(score.assessment?.personal, ["connection": 9, "consequence": 8, "action": 10])
-        XCTAssertEqual(score.assessment?.personalReason, "Direkte Folgen.")
-        XCTAssertEqual(score.assessment?.best?.total, 8.8)
-        XCTAssertEqual(score.displayedValue, 9)
-        XCTAssertFalse(score.needsUpdate(hasProfile: true))
-        let general = score.withoutProfile
-        XCTAssertNil(general.assessment?.personalReason)
-        XCTAssertNil(general.assessment?.personal)
-        XCTAssertEqual(general.assessment?.ratings.count, 2)
-        XCTAssertEqual(general.displayedValue, 3)
-        XCTAssertTrue(general.needsUpdate(hasProfile: true))
-        XCTAssertFalse(general.needsUpdate(hasProfile: false))
-        do {
-            _ = try await readScore(json)
-            XCTFail("Accepted personal values without a profile")
-        } catch ChatError.response {}
-    }
-
-    func testNoPersonalConnectionUsesLocalExplanation() async throws {
-        let json = """
-        {"id":1,"assessment":{"current":[3,2,1,4,5],"history":[1,2,3,4,5],"confidence":"mittel",
-          "personal":[0,0,0],"personalReason":null},"reason":"Eine neue Regel."}
-        """
-        let score = try await readScore(json, personal: true)
-        XCTAssertEqual(score.assessment?.personalReason, "Kein direkter persönlicher Bezug.")
-        XCTAssertEqual(score.assessment?.ratings.count, 3)
-        XCTAssertFalse(score.needsUpdate(hasProfile: true))
-        XCTAssertNil(score.withoutProfile.assessment?.personalReason)
-        let restored = try JSONDecoder().decode(Score.self, from: JSONEncoder().encode(score))
-        XCTAssertEqual(restored.assessment?.personal, ["connection": 0, "consequence": 0, "action": 0])
-        do {
-            _ = try await readScore(json.replacingOccurrences(of: "[0,0,0]", with: "[1,0,0]"), personal: true)
-            XCTFail("Missing explanation for a personal connection")
-        } catch ChatError.response {}
-    }
-
-    func testSavedRatingsRemainReadable() throws {
+    func testOldArchiveImportsOnlyUsageWithoutOverwritingOldScores() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let legacy = folder.appending(path: "News.json")
+        let current = folder.appending(path: NewsArchive.file.lastPathComponent)
+        let requests = try JSONEncoder().encode([RequestUsage(model: "previous", count: 4)])
         let data = Data("""
-        {"old":{"value":4,"reason":"Lokale Folgen."},
-         "history":{"reason":"Folgen noch unsicher.","assessment":
-           {"reach":1,"depth":2,"duration":3,"structure":4,"uniqueness":5,"confidence":"niedrig"}}}
+        {"scores":{"old":{"value":8,"reason":"Test"},"weighted":{"reason":"Alt","assessment":
+        {"reach":7,"depth":6,"duration":4,"structure":5,"uniqueness":7,"confidence":"mittel"}}},
+        "requests":\(String(decoding: requests, as: UTF8.self))}
         """.utf8)
-        let saved = try JSONDecoder().decode([String: Score].self, from: data)
-        let restored = try JSONDecoder().decode([String: Score].self, from: JSONEncoder().encode(saved))
-        XCTAssertEqual(restored["old"]?.displayedValue, 4)
-        XCTAssertEqual(restored["history"]?.assessment?.best?.total, 2.75)
-        XCTAssertTrue(restored.values.allSatisfy { $0.needsUpdate(hasProfile: false) })
+        try data.write(to: legacy)
+        var archive = try NewsArchive.load(from: current)
+        XCTAssertEqual(archive.requests.first?.count, 4)
+        XCTAssertTrue(archive.scores.isEmpty)
+        archive.scores["new"] = Score(reason: "Neue Fakten", value: 7)
+        try archive.save(to: current)
+        let restored = try NewsArchive.load(from: current)
+        XCTAssertEqual(restored.scores["new"]?.value, 7)
+        XCTAssertEqual(restored.requests.count, 1)
+        XCTAssertEqual(try Data(contentsOf: legacy), data)
     }
 
     func testScoreRequiresCompletedStream() async throws {
-        let json = """
-        {"id":1,"assessment":{"history":[9,7,8,8,7],"confidence":"mittel","current":[0,0,0,0,0]},
-         "reason":"Weitreichende Folgen."}
-        """
-        let score = try await readScore(json)
-        XCTAssertEqual(score.assessment?.best?.total, 7.85)
-        XCTAssertEqual(score.assessment?.confidence, .medium)
-        XCTAssertEqual(score.reason, "Weitreichende Folgen.")
+        let json = #"{"id":1,"score":10,"reason":"Ein historischer Wendepunkt."}"#
+        let score = try await readScore(json, personal: true)
+        XCTAssertEqual(score.value, 10)
+        XCTAssertEqual(score.reason, "Ein historischer Wendepunkt.")
         do {
             _ = try await readScore(json, complete: false)
-            XCTFail("Accepted an incomplete stream")
+            XCTFail("Accepted incomplete stream")
         } catch ChatError.interrupted {}
     }
 
-    func testInsufficientInformationHasNoScore() async throws {
-        let score = try await readScore(#"{"id":1,"assessment":null,"reason":"Der Beschluss fehlt."}"#)
-        XCTAssertNil(score.displayedValue)
-        XCTAssertFalse(score.needsUpdate(hasProfile: false))
-        XCTAssertEqual(score.reason, "Der Beschluss fehlt.")
+    func testInsufficientInformationIsDistinctFromZero() async throws {
+        let unknown = try await readScore(#"{"id":1,"score":null,"reason":"Der Beschluss fehlt."}"#)
+        let repeated = try await readScore(#"{"id":1,"score":0,"reason":"Wiederholung."}"#)
+        XCTAssertNil(unknown.value)
+        XCTAssertEqual(repeated.value, 0)
+        XCTAssertFalse(ScoreRange(0, 0).includes(unknown.value))
+        XCTAssertTrue(ScoreRange(0, 0).includes(repeated.value))
     }
 
-    func testRejectsOutOfRangeAndMissingPoints() async throws {
-        for (history, current) in [("[10,2,3,4,5]", "[11,0,0,0,0]"), ("[1,2,3]", "[1,2,3,4,5]"),
-                                   ("[1,2,3,4,5]", "[1,2,3,4,5,6]"), ("[-1,2,3,4,5]", "[1,2,3,4,5]")] {
-            let json = """
-            {"id":1,"assessment":{"history":\(history),"confidence":"hoch","current":\(current)},"reason":"Test"}
-            """
+    func testRejectsMalformedScores() async throws {
+        for json in [
+            #"{"id":1,"score":-1,"reason":"Test"}"#,
+            #"{"id":1,"score":11,"reason":"Test"}"#,
+            #"{"id":1,"score":2.5,"reason":"Test"}"#,
+            #"{"id":1,"score":8,"reason":"  "}"#,
+            #"{"id":1,"assessment":null,"reason":"Veraltete Antwort"}"#
+        ] {
             do {
                 _ = try await readScore(json)
-                XCTFail("Accepted invalid points")
-            } catch ChatError.response {}
+                XCTFail("Accepted invalid result \(json)")
+            } catch {}
         }
-        XCTAssertNil(Rubric.personal.total(["connection": 2, "action": 5]))
     }
 
     private func readScore(_ json: String, complete: Bool = true, personal: Bool = false) async throws -> Score {
@@ -339,7 +312,7 @@ final class NewsTests: XCTestCase {
             try await batch.read(lines, preview: { previews in
                 counts.append(previews.count)
                 if previews.count == 1 {
-                    XCTAssertEqual(previews[items[1].cacheKey]?.displayedValue, 8)
+                    XCTAssertEqual(previews[items[1].cacheKey]?.value, 8)
                     XCTAssertNil(previews[items[0].cacheKey])
                     appeared.fulfill()
                 }
@@ -347,13 +320,12 @@ final class NewsTests: XCTestCase {
         }
 
         let first = #"""
-        {"results":[{"id":2,"assessment":{"history":[9,7,8,8,7],"confidence":"mittel",
-        "current":[0,0,0,0,0]},"reason":"Klammern }{, \"Zitat\" und \\ in 東京."}
+        {"results":[{"id":2,"score":8,"reason":"Klammern }{, \"Zitat\" und \\ in 東京."}
         """#
         for character in first { sender.yield(try delta(String(character))) }
         await fulfillment(of: [appeared], timeout: 5)
         XCTAssertEqual(counts, [1])
-        sender.yield(try delta(#",{"id":1,"assessment":null,"reason":"Unklar."}]}"#))
+        sender.yield(try delta(#",{"id":1,"score":null,"reason":"Unklar."}]}"#))
         sender.yield(end)
         sender.finish()
         let results = try await reading.value
@@ -365,7 +337,7 @@ final class NewsTests: XCTestCase {
     @MainActor
     func testInterruptedStreamOnlyPreviewsCompleteItems() async throws {
         let batch = try ScoreBatch([sample(1), sample(2)], profile: "")
-        let prefix = #"{"results":[{"id":1,"assessment":null,"reason":"Unklar."},{"id":2,"reason":"Halb"#
+        let prefix = #"{"results":[{"id":1,"score":null,"reason":"Unklar."},{"id":2,"reason":"Halb"#
         var previewCount = 0
         do {
             _ = try await batch.read(stream(prefix, complete: false), preview: {
@@ -394,18 +366,17 @@ final class NewsTests: XCTestCase {
                 throw self.rejection(400, #"{"error":{"code":"unsupported_parameter","param":"prompt_cache_options"}}"#)
             }
             return try self.stream("""
-            {"results":[{"id":1,"reason":"Neue Regel.","assessment":{"history":[1,2,3,4,5],
-            "current":[3,2,1,4,5],"confidence":"mittel","personal":[0,0,0],"personalReason":null}}]}
+            {"results":[{"id":1,"score":3,"reason":"Neue Regel."}]}
             """)
         }
         let results = try await batch.read(lines, usage: { _ in })
-        XCTAssertEqual(results[article.cacheKey]?.displayedValue, 3)
+        XCTAssertEqual(results[article.cacheKey]?.value, 3)
         XCTAssertEqual(requests.count, 2)
         XCTAssertNotNil(requests.first?["prompt_cache_options"])
         let fallback = try XCTUnwrap(requests.last)
         XCTAssertNil(fallback["prompt_cache_options"])
         XCTAssertNil(fallback["prompt_cache_key"])
-        XCTAssertEqual(fallback["instructions"] as? String, Score.instructions(personal: true))
+        XCTAssertEqual(fallback["instructions"] as? String, Score.instructions)
         let original = try XCTUnwrap(requests.first?["input"] as? [[String: Any]])
         XCTAssertEqual(fallback["input"] as? NSArray, Array(original.dropFirst()) as NSArray)
         XCTAssertEqual(fallback["stream"] as? Bool, true)
@@ -458,7 +429,7 @@ final class NewsTests: XCTestCase {
 
     func testStableBatchBody() throws {
         let items = (1...21).map(sample)
-        let selected = NewsArchive().pending(items, hasProfile: true)
+        let selected = NewsArchive().pending(items)
         XCTAssertEqual(selected.count, 20)
         XCTAssertThrowsError(try ScoreBatch(items, profile: ""))
         let batch = try ScoreBatch(selected, profile: "Profiltext")
@@ -471,7 +442,7 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(request["prompt_cache_options"] as? [String: String], ["mode": "explicit"])
         let rules = try XCTUnwrap((input.first?["content"] as? [[String: Any]])?.first)
         XCTAssertEqual(rules["type"] as? String, "input_text")
-        XCTAssertEqual(rules["text"] as? String, Score.instructions(personal: true))
+        XCTAssertEqual(rules["text"] as? String, Score.instructions)
         XCTAssertEqual(rules["prompt_cache_breakpoint"] as? [String: String], ["mode": "explicit"])
         XCTAssertEqual(String(decoding: body, as: UTF8.self).components(separatedBy: "Profiltext").count, 2)
         let content = try XCTUnwrap(input.last?["content"] as? String)
@@ -491,7 +462,7 @@ final class NewsTests: XCTestCase {
         let items = (1...20).map(sample)
         let batch = try ScoreBatch(items, profile: "")
         let rows = (1...20).reversed().map { id in
-            #"{"id":\#(id),"assessment":null,"reason":"Text \#(id)"}"#
+            #"{"id":\#(id),"score":\#(id % 11),"reason":"Text \#(id)"}"#
         }
         var tokens: TokenCounts?
         let output = #"{"results":[\#(rows.joined(separator: ","))]}"#
@@ -503,6 +474,7 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(scores.count, 20)
         for (index, article) in items.enumerated() {
             XCTAssertEqual(scores[article.cacheKey]?.reason, "Text \(index + 1)")
+            XCTAssertEqual(scores[article.cacheKey]?.value, (index + 1) % 11)
         }
         XCTAssertEqual(tokens?.total, 3500)
         XCTAssertEqual(tokens?.input_tokens_details?.cached_tokens, 2048)
@@ -513,7 +485,7 @@ final class NewsTests: XCTestCase {
     func testInvalidBatchIDsStillReportUsage() async throws {
         let batch = try ScoreBatch([sample(1), sample(2)], profile: "")
         for ids in [[1], [1, 1], [1, 3]] {
-            let rows = ids.map { #"{"id":\#($0),"assessment":null,"reason":"Test"}"# }
+            let rows = ids.map { #"{"id":\#($0),"score":5,"reason":"Test"}"# }
             let json = #"{"results":[\#(rows.joined(separator: ","))]}"#
             var tokens: TokenCounts?
             var updates = 0
@@ -542,15 +514,14 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(Article.unique([first, updated]).first?.summary, updated.summary)
 
         var archive = NewsArchive()
-        archive.scores[first.id.absoluteString] = Score(reason: "Test", assessment: nil, value: nil)
-        XCTAssertTrue(archive.migrate([first]))
+        archive.scores[first.cacheKey] = Score(reason: "Test", value: nil)
         archive.requests.append(RequestUsage(model: "test", count: 1))
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try archive.save(to: url)
         let restored = try NewsArchive.load(from: url)
         XCTAssertEqual(restored.requests.first?.model, "test")
-        XCTAssertEqual(restored.pending([copy, tracked, updated], hasProfile: false).map(\.cacheKey),
+        XCTAssertEqual(restored.pending([copy, tracked, updated]).map(\.cacheKey),
                        [updated.cacheKey])
     }
 }

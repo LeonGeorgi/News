@@ -89,7 +89,6 @@ final class NewsReader {
                 if let content {
                     contents[address] = content
                     failed.remove(address)
-                    if archive.migrate(content.articles) { persist() }
                 } else {
                     failed.insert(address)
                 }
@@ -122,7 +121,7 @@ final class NewsReader {
     private func saveProfile() {
         profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
         guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
-        archive.scores = archive.scores.mapValues(\.withoutProfile)
+        archive.scores.removeAll()
         persist()
         defaults.set(profile, forKey: "profile")
     }
@@ -134,7 +133,7 @@ final class NewsReader {
             settings = true
             return
         }
-        let pending = archive.pending(Article.unique(items), hasProfile: !profile.isEmpty)
+        let pending = archive.pending(items)
         guard !pending.isEmpty else { return }
         scoring = Set(pending.map(\.cacheKey))
         Task {
