@@ -4,32 +4,69 @@ import XCTest
 final class NewsTests: XCTestCase {
     func testRSS() throws {
         let xml = """
-        <rss><channel><item>
-          <title>Stadt &amp; Land</title>
+        <rss><channel><title><![CDATA[Stadt & Land]]></title>
+        <image><title>Logo</title></image>
+        <item>
+          <title>Stadt &amp; Region</title>
           <link>https://example.org/news</link>
           <description><![CDATA[Ein <b>neues</b> Gesetz]]></description>
           <pubDate>Wed, 16 Dec 2026 10:00:00 +0100</pubDate>
         </item><item><title>Ohne URL</title></item></channel></rss>
         """
-        let articles = try Feed().parse(Data(xml.utf8))
-        XCTAssertEqual(articles.count, 1)
-        let first = try XCTUnwrap(articles.first)
-        XCTAssertEqual(first.title, "Stadt & Land")
+        let content = try Feed().parse(Data(xml.utf8))
+        XCTAssertEqual(content.title, "Stadt & Land")
+        XCTAssertEqual(content.articles.count, 1)
+        let first = try XCTUnwrap(content.articles.first)
+        XCTAssertEqual(first.title, "Stadt & Region")
         XCTAssertEqual(first.summary, "Ein neues Gesetz")
         XCTAssertEqual(first.date?.ISO8601Format(), "2026-12-16T09:00:00Z")
     }
 
     func testAtom() throws {
         let xml = """
-        <feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <feed xmlns="http://www.w3.org/2005/Atom"><title>Politik &amp; Wirtschaft</title><entry>
           <title>Reform</title><link href="https://example.org/story"/>
           <link rel="self" href="https://example.org/entry.xml"/>
           <updated>2026-12-16T09:00:00.000Z</updated><summary>Ein Test</summary>
         </entry></feed>
         """
-        let first = try XCTUnwrap(Feed().parse(Data(xml.utf8)).first)
+        let content = try Feed().parse(Data(xml.utf8))
+        XCTAssertEqual(content.title, "Politik & Wirtschaft")
+        let first = try XCTUnwrap(content.articles.first)
         XCTAssertEqual(first.id.absoluteString, "https://example.org/story")
         XCTAssertNotNil(first.date)
+    }
+
+    func testEmptyFeedAndInvalidSource() throws {
+        let empty = try Feed().parse(Data("<rss><channel><title>Leer</title></channel></rss>".utf8))
+        XCTAssertEqual(empty.title, "Leer")
+        XCTAssertTrue(empty.articles.isEmpty)
+        XCTAssertThrowsError(try Feed().parse(Data("<html><title>Login</title></html>".utf8)))
+    }
+
+    @MainActor
+    func testFeedsStaySeparateAndOnlyMergeInAllNews() async {
+        let reader = NewsReader()
+        let a = "https://example.org/sports.xml"
+        let b = "https://example.org/travel.xml"
+        reader.feeds = [a, b]
+        let shared = sample(1)
+        let copy = Article(id: URL(string: "https://other.org/copy")!, title: shared.title,
+                           summary: shared.summary, date: shared.date)
+        reader.contents[a] = FeedContent(title: "Sport", articles: [shared, sample(2)])
+        reader.contents[b] = FeedContent(title: nil, articles: [copy, sample(3)])
+        XCTAssertEqual(reader.title(for: a), "Sport")
+        XCTAssertEqual(reader.title(for: b), "example.org")
+        XCTAssertEqual(reader.articles(for: a).map(\.id), [shared.id, sample(2).id])
+        XCTAssertEqual(reader.articles(for: b).map(\.id), [copy.id, sample(3).id])
+        XCTAssertEqual(reader.articles(for: nil).count, 3)
+
+        reader.archive.scores[shared.cacheKey] = Score(reason: "Test", assessment: nil, value: nil)
+        let batch = reader.archive.pending(reader.articles(for: b), hasProfile: false)
+        XCTAssertEqual(batch.map(\.id), [sample(3).id])
+        reader.feeds = [b]
+        XCTAssertEqual(reader.articles(for: nil).count, 2)
+        XCTAssertEqual(reader.articles(for: nil).first?.id, copy.id)
     }
 
     func testLocalSignInCallback() async throws {

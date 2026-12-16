@@ -41,26 +41,43 @@ struct Article: Identifiable {
     }
 }
 
+struct FeedContent {
+    let title: String?
+    let articles: [Article]
+}
+
 final class Feed: NSObject, XMLParserDelegate {
+    private var title: String?
+    private var elements: [String] = []
+    private var hasChannel = false
     private var articles: [Article] = []
     private var fields: [String: String]?
     private var text = ""
 
-    static func load(_ url: URL) async throws -> [Article] {
+    static func newAddress(_ input: String, excluding feeds: [String]) -> String? {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: address), url.scheme == "https", url.host != nil,
+              !feeds.contains(address) else { return nil }
+        return address
+    }
+
+    static func load(_ url: URL) async throws -> FeedContent {
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return try Feed().parse(data)
     }
 
-    func parse(_ data: Data) throws -> [Article] {
+    func parse(_ data: Data) throws -> FeedContent {
         let parser = XMLParser(data: data)
         parser.delegate = self
-        guard parser.parse(), !articles.isEmpty else { throw URLError(.cannotParseResponse) }
-        return articles
+        guard parser.parse(), hasChannel || !articles.isEmpty else { throw URLError(.cannotParseResponse) }
+        return FeedContent(title: title, articles: Article.unique(articles))
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
+        elements.append(name)
+        if name == "channel" || name == "feed" { hasChannel = true }
         text = ""
         if name == "item" || name == "entry" { fields = [:] }
         if name == "link", let url = attributes["href"], (attributes["rel"] ?? "alternate") == "alternate" {
@@ -76,8 +93,13 @@ final class Feed: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?,
                 qualifiedName: String?) {
-        guard fields != nil else { return }
+        elements.removeLast()
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name == "title", elements.last == "channel" || elements.last == "feed" {
+            let name = plain(value)
+            if !name.isEmpty { title = name }
+        }
+        guard fields != nil else { return }
         if !value.isEmpty { fields?[name] = value }
         guard name == "item" || name == "entry", let item = fields else { return }
         fields = nil

@@ -1,0 +1,110 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class NewsReader {
+    let chat = ChatGPT()
+    var feeds = UserDefaults.standard.stringArray(forKey: "feeds")
+        ?? ["https://www.tagesschau.de/index~rss2.xml"]
+    var contents: [String: FeedContent] = [:]
+    var failed = Set<String>()
+    var settings = false
+    var pending: Article?
+    var scoring = Set<URL>()
+    var archive = NewsArchive()
+    var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
+    var error: String?
+    private var loaded = false
+
+    func title(for source: String) -> String {
+        contents[source]?.title ?? URL(string: source)?.host ?? source
+    }
+
+    func articles(for source: String?) -> [Article] {
+        if let source { return contents[source]?.articles ?? [] }
+        return Article.unique(feeds.flatMap { contents[$0]?.articles ?? [] })
+    }
+
+    func isLoading(_ source: String) -> Bool {
+        contents[source] == nil && !failed.contains(source)
+    }
+
+    func refresh(_ source: String? = nil) async {
+        if !loaded {
+            do {
+                archive = try NewsArchive.load()
+                loaded = true
+            } catch {
+                self.error = "Bewertungen konnten nicht geladen werden. \(error.localizedDescription)"
+            }
+        }
+        let addresses = source.map { [$0] } ?? feeds
+        await withTaskGroup(of: (String, FeedContent?).self) { group in
+            for address in addresses {
+                group.addTask {
+                    guard let url = URL(string: address) else { return (address, nil) }
+                    return (address, try? await Feed.load(url))
+                }
+            }
+            for await (address, content) in group {
+                guard !Task.isCancelled, feeds.contains(address) else { continue }
+                if let content {
+                    contents[address] = content
+                    failed.remove(address)
+                    if archive.migrate(content.articles) { persist() }
+                } else {
+                    failed.insert(address)
+                }
+            }
+        }
+    }
+
+    func updateFeeds() async {
+        UserDefaults.standard.set(feeds, forKey: "feeds")
+        contents = contents.filter { feeds.contains($0.key) }
+        failed.formIntersection(feeds)
+        await refresh()
+    }
+
+    func settingsClosed() {
+        saveProfile()
+        if let pending, chat.active != nil { rate([pending]) }
+        pending = nil
+    }
+
+    private func persist() {
+        guard loaded else { return }
+        do { try archive.save() }
+        catch { self.error = "Speichern fehlgeschlagen. \(error.localizedDescription)" }
+    }
+
+    private func saveProfile() {
+        profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaults = UserDefaults.standard
+        guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
+        archive.scores = archive.scores.mapValues(\.withoutProfile)
+        persist()
+        defaults.set(profile, forKey: "profile")
+    }
+
+    func rate(_ items: [Article]) {
+        guard scoring.isEmpty, loaded, let first = items.first else { return }
+        guard chat.active != nil else {
+            self.pending = first
+            settings = true
+            return
+        }
+        let pending = archive.pending(Article.unique(items), hasProfile: !profile.isEmpty)
+        guard !pending.isEmpty else { return }
+        scoring = Set(pending.map(\.id))
+        Task {
+            defer { scoring.removeAll() }
+            do {
+                let batch = try ScoreBatch(pending, profile: profile)
+                let results = try await chat.score(batch) { self.archive.requests.append($0) }
+                archive.scores.merge(results) { _, new in new }
+            } catch { self.error = error.localizedDescription }
+            persist()
+        }
+    }
+}

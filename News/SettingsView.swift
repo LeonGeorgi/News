@@ -123,10 +123,7 @@ struct SettingsView: View {
     }
 
     private var newFeed: String? {
-        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: value), url.scheme == "https", url.host != nil, !feeds.contains(value)
-        else { return nil }
-        return value
+        Feed.newAddress(address, excluding: feeds)
     }
 
     private func addFeed() {
