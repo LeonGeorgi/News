@@ -21,6 +21,41 @@ final class EventTests: XCTestCase {
         XCTAssertEqual(ids[results.cacheKey], results.cacheKey)
     }
 
+    func testExplainerAndShortHeadlinesJoinTheSameEventAsTheyArrive() async {
+        let explainer = story("a.de/1", 0, "Was beinhaltet das Freihandelsabkommen der EU mit Indien?",
+                              summary: "Jahrelang wurde verhandelt. Nun folgt die Unterschrift.")
+        let report = story("b.de/2", 4, "EU und Indien unterzeichnen Freihandelsabkommen",
+                           summary: "Deutsche Unternehmen erhoffen sich deutlich mehr Aufträge.")
+        let flash = story("a.de/3", 5, "EU und Indien unterzeichnen Handelsabkommen")
+        let different = story("b.de/4", 5, "EU und Indien unterzeichnen Forschungsabkommen")
+        let index = EventIndex(file: nil)
+        _ = await index.update([explainer])
+        _ = await index.update([report, explainer])
+        let articles = [flash, different, report, explainer]
+        let ids = await index.update(articles)
+        XCTAssertEqual(ids[flash.cacheKey], explainer.cacheKey)
+        XCTAssertEqual(ids[report.cacheKey], explainer.cacheKey)
+        XCTAssertEqual(ids[different.cacheKey], different.cacheKey)
+        let groups = NewsEvent.group(articles, ids: ids, sources: [:]) { $0.id == report.id ? 8 : 6 }
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups.first?.lead.id, report.id)
+        XCTAssertEqual(groups.first?.related.count, 2)
+    }
+
+    func testGermanHeadlineEvidenceWithAndWithoutEmbeddings() {
+        func signature(_ title: String, vector: [Float] = []) -> EventSignature {
+            EventSignature(text: title, language: "de", vector: vector, names: ["indien"], title: title)
+        }
+        let a = signature("EU und Indien unterzeichnen Handelsabkommen")
+        let b = signature("Was beinhaltet das Freihandelsabkommen der EU mit Indien?")
+        XCTAssertNotNil(a.match(b))
+        XCTAssertNotNil(b.match(a))
+        XCTAssertNil(a.match(signature("EU und Indien streiten über Fischereirechte")))
+        let c = signature("EU und Indien unterzeichnen Freihandelsabkommen", vector: [1, 0])
+        let d = signature("EU und Indien unterzeichnen Forschungsabkommen", vector: [1, 0])
+        XCTAssertNil(c.match(d))
+    }
+
     func testIncrementalMatchingAcrossLaunchesAndTimeLimit() async throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

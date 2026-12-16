@@ -163,6 +163,10 @@ final class NewsTests: XCTestCase {
         XCTAssertTrue(prompt.contains(Score.question))
         XCTAssertTrue(prompt.contains(Score.principle))
         XCTAssertTrue(prompt.contains("historische Bedeutung"))
+        XCTAssertTrue(prompt.contains("Ab 8 braucht es eine außergewöhnliche Entwicklung"))
+        XCTAssertTrue(prompt.contains("Eine mögliche Umsetzung zählt erst, wenn sie tatsächlich erfolgt"))
+        XCTAssertTrue(Score.levels[8].contains("Einschneidende Entwicklung"))
+        XCTAssertTrue(Score.levels[10].contains("Epochales Ereignis"))
         XCTAssertEqual(Score.levels.count, 11)
         for (index, label) in Score.levels.enumerated() {
             XCTAssertTrue(prompt.contains("\(index) \(label)"))
@@ -235,6 +239,23 @@ final class NewsTests: XCTestCase {
         XCTAssertEqual(restored.scores["new"]?.value, 7)
         XCTAssertEqual(restored.requests.count, 1)
         XCTAssertEqual(try Data(contentsOf: legacy), data)
+    }
+
+    func testRecalibrationKeepsLatestUsageAndMakesOldScoresPending() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let article = sample(1)
+        var old = NewsArchive()
+        try old.save(to: folder.appending(path: "News.json"))
+        old.scores[article.cacheKey] = Score(reason: "Vorherige Skala", value: 9)
+        old.requests.append(RequestUsage(model: "test", count: 20))
+        try old.save(to: folder.appending(path: "News-v2.json"))
+
+        let current = folder.appending(path: NewsArchive.file.lastPathComponent)
+        let archive = try NewsArchive.load(from: current)
+        XCTAssertEqual(archive.requests.first?.count, 20)
+        XCTAssertNil(archive.scores[article.cacheKey])
+        XCTAssertEqual(archive.pending([article]).map(\.id), [article.id])
     }
 
     func testScoreRequiresCompletedStream() async throws {
