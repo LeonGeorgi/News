@@ -59,7 +59,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Relevanz")
                 } footer: {
-                    Text("Pro Anfrage werden Titel, Datum und Feed-Auszüge von bis zu zehn Artikeln an ChatGPT gesendet. Das verbraucht Kontingent deines Tarifs. Lesen ist ohne Anmeldung möglich.")
+                    Text("Pro Anfrage werden Titel, Datum und Feed-Auszüge von bis zu \(ScoreBatch.limit) Artikeln an ChatGPT gesendet. Das verbraucht Kontingent deines Tarifs. Lesen ist ohne Anmeldung möglich.")
                 }
 
                 Section {
