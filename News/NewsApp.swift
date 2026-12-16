@@ -137,12 +137,7 @@ private struct ArticleRow: View {
             .buttonStyle(.plain)
 
             if let score {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("\(score.value)/10").bold().monospacedDigit().foregroundStyle(.tint)
-                        .accessibilityLabel("Historische Bedeutung: \(score.value) von 10")
-                    Text(score.reason)
-                }
-                .font(.subheadline)
+                ScoreView(score: score, title: article.title)
             } else if scoring == article.id {
                 HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
             } else {

@@ -55,19 +55,74 @@ final class NewsTests: XCTestCase {
         XCTFail("Missing callback")
     }
 
+    func testScoringRequestIncludesReferenceEvents() {
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(Score.format))
+        for reference in Score.references {
+            XCTAssertTrue(Score.instructions.contains(reference.title))
+        }
+    }
+
+    func testWeightedScoreIsIndependentOfConfidence() {
+        for confidence in Score.Confidence.allCases {
+            let assessment = Score.Assessment(reach: 9, depth: 7, duration: 8, structure: 8,
+                                              uniqueness: 7, confidence: confidence)
+            XCTAssertEqual(assessment.dimensions.map(\.weight), [20, 25, 25, 20, 10])
+            XCTAssertEqual(assessment.total, 7.85, accuracy: 0.001)
+        }
+    }
+
+    func testSavedRatingsRemainReadable() throws {
+        let data = Data(#"{"old":{"value":4,"reason":"Lokale Folgen."}}"#.utf8)
+        var saved = try JSONDecoder().decode([String: Score].self, from: data)
+        let assessment = Score.Assessment(reach: 1, depth: 2, duration: 3, structure: 4,
+                                          uniqueness: 5, confidence: .low)
+        saved["new"] = Score(reason: "Folgen noch unsicher.", assessment: assessment, value: nil)
+        let restored = try JSONDecoder().decode([String: Score].self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(restored["old"]?.value, 4)
+        XCTAssertNil(restored["old"]?.assessment)
+        XCTAssertEqual(restored["new"]?.assessment?.confidence, .low)
+        XCTAssertEqual(restored["new"]?.assessment?.total, 2.75)
+    }
+
     func testScoreRequiresCompletedStream() async throws {
-        let delta = #"data: {"type":"response.output_text.delta","delta":"{\"value\":4,\"reason\":\"Lokale Folgen.\"}"}"#
-        let complete = #"data: {"type":"response.completed"}"#
-        let score = try await Score.read(AsyncStream<String> { stream in
-            stream.yield(delta)
-            stream.yield(complete)
-            stream.finish()
-        })
-        XCTAssertEqual(score.value, 4)
-        XCTAssertEqual(score.reason, "Lokale Folgen.")
+        let json = """
+        {"assessment":{"reach":9,"depth":7,"duration":8,"structure":8,"uniqueness":7,"confidence":"mittel"},
+         "reason":"Weitreichende Folgen."}
+        """
+        let score = try await readScore(json)
+        XCTAssertEqual(score.assessment?.total, 7.85)
+        XCTAssertEqual(score.assessment?.confidence, .medium)
+        XCTAssertEqual(score.reason, "Weitreichende Folgen.")
         do {
-            _ = try await Score.read(AsyncStream<String> { $0.yield(delta); $0.finish() })
+            _ = try await readScore(json, complete: false)
             XCTFail("Accepted an incomplete stream")
         } catch ChatError.response {}
+    }
+
+    func testInsufficientInformationHasNoScore() async throws {
+        let score = try await readScore(#"{"assessment":null,"reason":"Der Beschluss fehlt."}"#)
+        XCTAssertNil(score.assessment)
+        XCTAssertNil(score.value)
+        XCTAssertEqual(score.reason, "Der Beschluss fehlt.")
+    }
+
+    func testRejectsOutOfRangePoints() async throws {
+        let json = """
+        {"assessment":{"reach":11,"depth":2,"duration":3,"structure":4,"uniqueness":5,"confidence":"hoch"},
+         "reason":"Test"}
+        """
+        do {
+            _ = try await readScore(json)
+            XCTFail("Accepted a dimension outside 0...10")
+        } catch ChatError.response {}
+    }
+
+    private func readScore(_ json: String, complete: Bool = true) async throws -> Score {
+        let event = try JSONEncoder().encode(["type": "response.output_text.delta", "delta": json])
+        return try await Score.read(AsyncStream<String> { stream in
+            stream.yield("data: " + String(decoding: event, as: UTF8.self))
+            if complete { stream.yield(#"data: {"type":"response.completed"}"#) }
+            stream.finish()
+        })
     }
 }
