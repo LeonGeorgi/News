@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Binding var feeds: [String]
+    @Binding var profile: String
     let chat: ChatGPT
     let wantsScore: Bool
 
@@ -54,9 +55,28 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Historische Bedeutung")
+                    Text("Relevanz")
                 } footer: {
                     Text("Für eine Bewertung von 0 bis 10 werden Titel, Datum und Feed-Auszug an ChatGPT gesendet. Das verbraucht Kontingent deines Tarifs. Lesen ist ohne Anmeldung möglich.")
+                }
+
+                Section {
+                    TextField("Wohnort, Beruf oder konkrete Pläne", text: $profile, axis: .vertical)
+                        .lineLimit(2...5)
+                } header: {
+                    Text("Persönliches Profil (optional)")
+                } footer: {
+                    Text("Dein Profil wird lokal gespeichert und bei jeder Bewertung an ChatGPT gesendet. Lass das Feld leer, um persönliche Relevanz auszuschalten. Änderungen entfernen bisherige persönliche Teilwerte.")
+                }
+
+                Section {
+                    ForEach([Rubric.current, .history, .personal]) { rubric in
+                        NavigationLink(rubric.title) { ScaleView(rubric: rubric) }
+                    }
+                } header: {
+                    Text("Bewertungsskalen")
+                } footer: {
+                    Text("Der höchste Teilwert entscheidet. Der Filter nutzt den gerundeten Wert aus der Liste.")
                 }
 
                 Section("Feeds") {

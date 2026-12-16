@@ -20,7 +20,20 @@ struct NewsView: View {
     @State private var pending: Article?
     @State private var scoring: URL?
     @State private var scores = Score.saved
+    @State private var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
+    @AppStorage("minimumScore") private var minimumScore = 0
     @State private var error: String?
+
+    private var visibleArticles: [Article] {
+        guard minimumScore > 0 else { return articles }
+        return articles.filter { (scores[$0.id.absoluteString]?.displayedValue ?? -1) >= minimumScore }
+    }
+
+    private var nextBatch: [Article] {
+        Array(articles.lazy.filter { article in
+            self.scores[article.id.absoluteString]?.needsUpdate(hasProfile: !self.profile.isEmpty) ?? true
+        }.prefix(10))
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,12 +43,15 @@ struct NewsView: View {
                           systemImage: "exclamationmark.triangle")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                ForEach(articles) { article in
+                if minimumScore > 0 && !articles.isEmpty {
+                    filterStatus
+                }
+                ForEach(visibleArticles) { article in
                     ArticleRow(article: article, score: scores[article.id.absoluteString],
-                               scoring: scoring) {
+                               scoring: scoring, hasProfile: !profile.isEmpty) {
                         reading = article
                     } rate: {
-                        if chat.active != nil { rate(article) }
+                        if chat.active != nil { rate([article]) }
                         else {
                             pending = article
                             settings = true
@@ -60,6 +76,17 @@ struct NewsView: View {
             }
             .navigationTitle("News")
             .toolbar {
+                Menu {
+                    Picker("Mindestwert", selection: $minimumScore) {
+                        Text("Alle Meldungen").tag(0)
+                        Text("Ab 5 · Ausführlich").tag(5)
+                        Text("Ab 7 · Gut informiert").tag(7)
+                        Text("Ab 9 · Das Wichtigste").tag(9)
+                    }
+                } label: {
+                    Label("Relevanz filtern", systemImage: minimumScore > 0
+                          ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
                 Button("Einstellungen", systemImage: "gearshape") { settings = true }
                     .disabled(scoring != nil)
             }
@@ -67,15 +94,44 @@ struct NewsView: View {
             .refreshable { await refresh() }
             .sheet(item: $reading) { Safari(url: $0.id) }
             .sheet(isPresented: $settings, onDismiss: {
-                if let pending, chat.active != nil { rate(pending) }
+                saveProfile()
+                if let pending, chat.active != nil { rate([pending]) }
                 pending = nil
             }) {
-                SettingsView(feeds: $feeds, chat: chat, wantsScore: pending != nil)
+                SettingsView(feeds: $feeds, profile: $profile, chat: chat, wantsScore: pending != nil)
             }
             .alert("Bewertung fehlgeschlagen", isPresented: .init(
                 get: { error != nil }, set: { _ in error = nil }
             )) { Button("OK") {} } message: { Text(error ?? "") }
         }
+    }
+
+    private var filterStatus: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Ab \(minimumScore)/10 · \(visibleArticles.count) von \(articles.count) Meldungen")
+                .font(.subheadline).foregroundStyle(.secondary)
+            if scoring != nil {
+                HStack { ProgressView(); Text("Bewertung läuft …") }
+            } else if !nextBatch.isEmpty {
+                if chat.active != nil {
+                    Button("Fehlende Bewertungen ergänzen (\(nextBatch.count))") { rate(nextBatch) }
+                } else {
+                    Button("ChatGPT verbinden") { settings = true }
+                }
+            } else if visibleArticles.isEmpty {
+                Button("Alle Meldungen anzeigen") { minimumScore = 0 }
+            }
+        }
+        .font(.footnote)
+    }
+
+    private func saveProfile() {
+        profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaults = UserDefaults.standard
+        guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
+        scores = scores.mapValues(\.withoutProfile)
+        Score.saved = scores
+        defaults.set(profile, forKey: "profile")
     }
 
     private func refresh() async {
@@ -96,13 +152,17 @@ struct NewsView: View {
         loading = false
     }
 
-    private func rate(_ article: Article) {
-        scoring = article.id
+    private func rate(_ items: [Article]) {
+        guard scoring == nil, let first = items.first else { return }
+        scoring = first.id
         Task {
             defer { scoring = nil }
             do {
-                scores[article.id.absoluteString] = try await chat.score(article)
-                Score.saved = scores
+                for article in items {
+                    scoring = article.id
+                    scores[article.id.absoluteString] = try await chat.score(article, profile: profile)
+                    Score.saved = scores
+                }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -112,6 +172,7 @@ private struct ArticleRow: View {
     let article: Article
     let score: Score?
     let scoring: URL?
+    let hasProfile: Bool
     let open: () -> Void
     let rate: () -> Void
 
@@ -138,10 +199,12 @@ private struct ArticleRow: View {
 
             if let score {
                 ScoreView(score: score, title: article.title)
-            } else if scoring == article.id {
+            }
+            if scoring == article.id {
                 HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
-            } else {
-                Button("Historisch einordnen", systemImage: "clock.arrow.circlepath", action: rate)
+            } else if score?.needsUpdate(hasProfile: hasProfile) ?? true {
+                Button(score == nil ? "Relevanz bewerten" : "Bewertung aktualisieren",
+                       systemImage: "chart.bar", action: rate)
                     .buttonStyle(.borderless).font(.subheadline)
                     .disabled(scoring != nil)
             }

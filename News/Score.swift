@@ -2,7 +2,7 @@ import Foundation
 
 struct Score: Codable {
     let reason: String
-    let assessment: Assessment?
+    var assessment: Assessment?
     let value: Int? // Only present in ratings saved before the five dimensions were introduced.
 
     enum Confidence: String, Codable, CaseIterable {
@@ -12,22 +12,52 @@ struct Score: Codable {
     }
 
     struct Assessment: Codable {
+        // Keep the original historical fields readable in existing installations.
         let reach, depth, duration, structure, uniqueness: Int
         let confidence: Confidence
+        var current: [String: Int]?
+        var personal: [String: Int]?
+        var personalReason: String?
 
-        var dimensions: [(title: String, points: Int, weight: Int)] {
-            [
-                ("Tragweite", reach, 20),
-                ("Veränderungstiefe", depth, 25),
-                ("Dauerhaftigkeit", duration, 25),
-                ("Strukturveränderung", structure, 20),
-                ("Historische Einzigartigkeit", uniqueness, 10)
-            ]
+        var history: [String: Int] {
+            ["reach": reach, "depth": depth, "duration": duration, "structure": structure, "uniqueness": uniqueness]
         }
 
-        var total: Double {
-            Double(dimensions.reduce(0) { $0 + $1.points * $1.weight }) / 100
+        var ratings: [Rating] {
+            [Rating(.current, current), Rating(.history, history), Rating(.personal, personal)].compactMap { $0 }
         }
+
+        var best: Rating? { ratings.max { $0.total < $1.total } }
+    }
+
+    struct Rating: Identifiable {
+        let rubric: Rubric
+        let points: [String: Int]
+        let total: Double
+        var id: String { rubric.id }
+
+        init?(_ rubric: Rubric, _ points: [String: Int]?) {
+            guard let points, let total = rubric.total(points) else { return nil }
+            self.rubric = rubric
+            self.points = points
+            self.total = total
+        }
+    }
+
+    var displayedValue: Int? {
+        assessment?.best.map { Int($0.total.rounded()) } ?? value
+    }
+
+    func needsUpdate(hasProfile: Bool) -> Bool {
+        guard let assessment else { return value != nil }
+        return assessment.current == nil || (hasProfile && assessment.personal == nil)
+    }
+
+    var withoutProfile: Score {
+        var general = self
+        general.assessment?.personal = nil
+        general.assessment?.personalReason = nil
+        return general
     }
 
     static let references: [(title: String, points: Double)] = [
