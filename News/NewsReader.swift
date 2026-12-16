@@ -1,11 +1,18 @@
 import Foundation
 import Observation
 
+enum ReadFilter: String, CaseIterable {
+    case all = "Alle"
+    case unread = "Ungelesen"
+    case read = "Gelesen"
+}
+
 @MainActor @Observable
 final class NewsReader {
     let chat = ChatGPT()
-    var feeds = UserDefaults.standard.stringArray(forKey: "feeds")
-        ?? ["https://www.tagesschau.de/index~rss2.xml"]
+    private let defaults: UserDefaults
+    private var readKeys: Set<String>
+    var feeds: [String]
     var contents: [String: FeedContent] = [:]
     var failed = Set<String>()
     var settings = false
@@ -15,9 +22,33 @@ final class NewsReader {
     var archive = NewsArchive()
     private let eventIndex = EventIndex()
     private(set) var eventIDs: [String: String] = [:]
-    var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
+    var profile: String
     var error: String?
     private var loaded = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        feeds = defaults.stringArray(forKey: "feeds") ?? ["https://www.tagesschau.de/index~rss2.xml"]
+        profile = defaults.string(forKey: "profile") ?? ""
+        readKeys = Set(defaults.stringArray(forKey: "readArticles") ?? [])
+    }
+
+    func isRead(_ article: Article) -> Bool { readKeys.contains(article.cacheKey) }
+
+    func setRead(_ read: Bool, for articles: [Article]) {
+        let keys = articles.map(\.cacheKey)
+        if read { readKeys.formUnion(keys) } else { readKeys.subtract(keys) }
+        defaults.set(Array(readKeys), forKey: "readArticles")
+    }
+
+    func unreadCount(in articles: [Article]) -> Int {
+        articles.reduce(0) { $0 + (isRead($1) ? 0 : 1) }
+    }
+
+    func filtered(_ articles: [Article], by status: ReadFilter) -> [Article] {
+        guard status != .all else { return articles }
+        return articles.filter { isRead($0) == (status == .read) }
+    }
 
     func title(for source: String) -> String {
         contents[source]?.title ?? URL(string: source)?.host ?? source
@@ -70,7 +101,7 @@ final class NewsReader {
     }
 
     func updateFeeds() async {
-        UserDefaults.standard.set(feeds, forKey: "feeds")
+        defaults.set(feeds, forKey: "feeds")
         contents = contents.filter { feeds.contains($0.key) }
         failed.formIntersection(feeds)
         await refresh()
@@ -90,7 +121,6 @@ final class NewsReader {
 
     private func saveProfile() {
         profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaults = UserDefaults.standard
         guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
         archive.scores = archive.scores.mapValues(\.withoutProfile)
         persist()

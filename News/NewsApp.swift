@@ -23,9 +23,11 @@ struct NewsView: View {
                 if !reader.feeds.isEmpty {
                     Section {
                         NavigationLink(value: Destination(source: nil)) {
-                            Label("Alle Meldungen", systemImage: "newspaper")
-                                .font(.headline)
-                                .badge(reader.articles(for: nil).count)
+                            HStack {
+                                Label("Alle Meldungen", systemImage: "newspaper").font(.headline)
+                                Spacer()
+                                unreadBadge(reader.articles(for: nil))
+                            }
                         }
                     }
                     Section("Meine Feeds") {
@@ -103,6 +105,18 @@ struct NewsView: View {
         Feed.newAddress(address, excluding: reader.feeds)
     }
 
+    @ViewBuilder private func unreadBadge(_ articles: [Article]) -> some View {
+        let count = reader.unreadCount(in: articles)
+        if count > 0 {
+            Text("\(count) ungelesen")
+                .font(.subheadline.monospacedDigit()).foregroundStyle(.tint)
+                .fixedSize(horizontal: true, vertical: false)
+        } else if !articles.isEmpty {
+            Image(systemName: "checkmark").foregroundStyle(.secondary)
+                .accessibilityLabel("Alles gelesen")
+        }
+    }
+
     private func feedRow(_ source: String) -> some View {
         let feed = reader.contents[source]
         let title = reader.title(for: source)
@@ -122,8 +136,7 @@ struct NewsView: View {
             }
             Spacer()
             if let feed {
-                Text("\(feed.articles.count)").monospacedDigit().foregroundStyle(.secondary)
-                    .accessibilityLabel("\(feed.articles.count) Meldungen")
+                unreadBadge(feed.articles)
             } else if reader.isLoading(source) {
                 ProgressView().controlSize(.small)
             }

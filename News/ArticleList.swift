@@ -6,6 +6,7 @@ struct ArticleList: View {
     let source: String?
     @AppStorage("minimumScore") private var minimumScore = 0
     @AppStorage("maximumScore") private var maximumScore = 10
+    @AppStorage("readFilter") private var readFilter: ReadFilter = .all
     @State private var showingFilter = false
     @State private var reading: Article?
 
@@ -20,11 +21,14 @@ struct ArticleList: View {
     var body: some View {
         let articles = reader.articles(for: source, includingCopies: true)
         let filter = range
-        let visible = filter == .all ? articles : articles.filter {
+        let matching = reader.filtered(articles, by: readFilter)
+        let visible = filter == .all ? matching : matching.filter {
             filter.includes(reader.score(for: $0)?.displayedValue)
         }
+        let active = [readFilter == .all ? nil : readFilter.rawValue, filter == .all ? nil : filter.label]
+            .compactMap { $0 }.joined(separator: " · ")
         let count = "\(visible.count) von \(articles.count) Meldungen"
-        let batch = reader.archive.pending(articles, hasProfile: !reader.profile.isEmpty)
+        let batch = reader.archive.pending(matching, hasProfile: !reader.profile.isEmpty)
         let sources = source.map { [$0] } ?? reader.feeds
         let failures = sources.filter { reader.failed.contains($0) }
         return List {
@@ -33,20 +37,35 @@ struct ArticleList: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            if filter != .all && !showingFilter && !articles.isEmpty {
+            if !active.isEmpty && !showingFilter && !articles.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("\(filter.label) · \(count)").foregroundStyle(.secondary)
+                        Text("\(active) · \(count)").foregroundStyle(.secondary)
                         Spacer()
-                        Button("Alle") { range = .all }
+                        Button("Alle") {
+                            readFilter = .all
+                            range = .all
+                        }
                     }
                     if reader.scoring.isEmpty && !batch.isEmpty { batchAction(batch) }
                 }
                 .font(.subheadline)
                 .buttonStyle(.borderless)
             }
+            if !articles.isEmpty && visible.isEmpty {
+                if matching.isEmpty && readFilter == .unread {
+                    ContentUnavailableView("Alles gelesen", systemImage: "checkmark.circle")
+                } else if matching.isEmpty && readFilter == .read {
+                    ContentUnavailableView("Noch nichts gelesen", systemImage: "envelope.open")
+                } else {
+                    ContentUnavailableView("Keine passenden Meldungen", systemImage: "line.3.horizontal.decrease.circle")
+                }
+            }
             ForEach(reader.events(for: visible, in: source)) { event in
-                EventRow(event: event, reader: reader) { reading = $0 }
+                EventRow(event: event, reader: reader) { article in
+                    reading = article
+                    if !reader.isRead(article) { reader.setRead(true, for: [article]) }
+                }
             }
         }
         .listStyle(.plain)
@@ -71,7 +90,7 @@ struct ArticleList: View {
                 if showingFilter {
                     Label("Fertig", systemImage: "checkmark")
                 } else {
-                    Label("Relevanz filtern", systemImage: filter == .all
+                    Label("Meldungen filtern", systemImage: active.isEmpty
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
             }
@@ -84,6 +103,12 @@ struct ArticleList: View {
 
     private func filterPanel(count: String, batch: [Article]) -> some View {
         VStack(spacing: 6) {
+            Picker("Lesestatus", selection: $readFilter) {
+                ForEach(ReadFilter.allCases, id: \.self) { status in
+                    Text(status.rawValue).tag(status)
+                }
+            }
+            .pickerStyle(.segmented)
             HStack {
                 Text(range.label).font(.headline)
                 Spacer()
@@ -94,7 +119,7 @@ struct ArticleList: View {
             HStack {
                 ForEach([0, 5, 7, 9], id: \.self) { minimum in
                     let preset = ScoreRange(minimum, 10)
-                    Button(minimum == 0 ? "Alle" : "Ab \(minimum)") { range = preset }
+                    Button(minimum == 0 ? "0–10" : "Ab \(minimum)") { range = preset }
                         .tint(range == preset ? Color.accentColor : Color.secondary)
                 }
             }
@@ -126,9 +151,12 @@ private struct EventRow: View {
     @State private var expanded = false
 
     var body: some View {
+        let articles = [event.lead] + event.related
+        let unread = reader.unreadCount(in: articles)
+        let grouped = articles.count > 1
         VStack(alignment: .leading, spacing: 12) {
             row(event.lead)
-            if !event.related.isEmpty {
+            if grouped {
                 Button {
                     withAnimation(.snappy) { expanded.toggle() }
                 } label: {
@@ -138,7 +166,9 @@ private struct EventRow: View {
                                 FeedIcon(urls: reader.contents[source]?.iconURLs ?? [], size: 18)
                             }
                         }
-                        Text("\(event.related.count + 1) Artikel · \(event.sources.count) \(event.sources.count == 1 ? "Quelle" : "Quellen")")
+                        let count = unread > 0 && unread < articles.count
+                            ? "\(unread) von \(articles.count) ungelesen" : "\(articles.count) Artikel"
+                        Text("\(count) · \(event.sources.count) \(event.sources.count == 1 ? "Quelle" : "Quellen")")
                         Spacer()
                         Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0))
                     }
@@ -156,40 +186,44 @@ private struct EventRow: View {
             }
         }
         .padding(.vertical, 10)
+        .swipeActions(edge: .trailing, allowsFullSwipe: !grouped) {
+            let label = unread > 0 ? "Als gelesen" : "Als ungelesen"
+            Button(grouped ? "Alle \(label.lowercased())" : label,
+                   systemImage: unread > 0 ? "envelope.open" : "envelope.badge") {
+                reader.setRead(unread > 0, for: articles)
+            }
+            .tint(.blue)
+        }
     }
 
     private func row(_ article: Article) -> some View {
-        ArticleRow(article: article, score: reader.score(for: article),
-                   provisional: reader.previews[article.cacheKey] != nil,
-                   scoring: reader.scoring, hasProfile: !reader.profile.isEmpty) {
-            open(article)
-        } rate: {
-            reader.rate([article])
-        }
+        ArticleRow(article: article, reader: reader) { open(article) }
     }
 }
 
 private struct ArticleRow: View {
     let article: Article
-    let score: Score?
-    let provisional: Bool
-    let scoring: Set<String>
-    let hasProfile: Bool
+    let reader: NewsReader
     let open: () -> Void
-    let rate: () -> Void
 
     var body: some View {
+        let read = reader.isRead(article)
+        let score = reader.score(for: article)
+        let action = read ? "Als ungelesen markieren" : "Als gelesen markieren"
         VStack(alignment: .leading, spacing: 10) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        if !read {
+                            Circle().fill(.blue).frame(width: 8, height: 8).accessibilityHidden(true)
+                        }
                         Text(article.publisher)
                         Spacer()
                         if let date = article.date { Text(date, style: .relative) }
                     }
                     .font(.caption).foregroundStyle(.secondary)
                     Text(article.title)
-                        .font(.system(.title3, design: .serif, weight: .semibold))
+                        .font(.system(.title3, design: .serif, weight: read ? .regular : .semibold))
                     if !article.summary.isEmpty {
                         Text(article.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                     }
@@ -198,19 +232,26 @@ private struct ArticleRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(read ? "Gelesen" : "Ungelesen")
+            .accessibilityAction(named: Text(action)) { reader.setRead(!read, for: [article]) }
+            .contextMenu {
+                Button(action, systemImage: read ? "envelope.badge" : "envelope.open") {
+                    reader.setRead(!read, for: [article])
+                }
+            }
 
             if let score {
                 ScoreView(score: score, title: article.title)
             }
-            if provisional {
+            if reader.previews[article.cacheKey] != nil {
                 Text("Vorläufig").font(.caption).foregroundStyle(.secondary)
-            } else if scoring.contains(article.cacheKey) {
+            } else if reader.scoring.contains(article.cacheKey) {
                 HStack { ProgressView(); Text("Wird eingeordnet …") }.font(.footnote)
-            } else if score?.needsUpdate(hasProfile: hasProfile) ?? true {
+            } else if score?.needsUpdate(hasProfile: !reader.profile.isEmpty) ?? true {
                 Button(score == nil ? "Relevanz bewerten" : "Bewertung aktualisieren",
-                       systemImage: "chart.bar", action: rate)
+                       systemImage: "chart.bar") { reader.rate([article]) }
                     .buttonStyle(.borderless).font(.subheadline)
-                    .disabled(!scoring.isEmpty)
+                    .disabled(!reader.scoring.isEmpty)
             }
         }
     }
