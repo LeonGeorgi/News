@@ -89,7 +89,6 @@ final class NewsReader {
                 if let content {
                     contents[address] = content
                     failed.remove(address)
-                    if archive.migrate(content.articles) { persist() }
                 } else {
                     failed.insert(address)
                 }
@@ -122,7 +121,7 @@ final class NewsReader {
     private func saveProfile() {
         profile = profile.trimmingCharacters(in: .whitespacesAndNewlines)
         guard profile != (defaults.string(forKey: "profile") ?? "") else { return }
-        archive.scores = archive.scores.mapValues(\.withoutProfile)
+        archive.scores.removeAll()
         persist()
         defaults.set(profile, forKey: "profile")
     }
@@ -134,7 +133,7 @@ final class NewsReader {
             settings = true
             return
         }
-        let pending = archive.pending(Article.unique(items), hasProfile: !profile.isEmpty)
+        let pending = archive.pending(items)
         guard !pending.isEmpty else { return }
         scoring = Set(pending.map(\.cacheKey))
         Task {
@@ -174,7 +173,7 @@ extension NewsReader {
         var seen: [Article] = []
         var keys: [String] = []
         func add(_ source: Int, _ minutes: Int, _ title: String, _ text: String, _ rating: Int?,
-                 _ read: Bool = false, group: Int? = nil, history: Int = 2, personal: Int = 0) {
+                 _ read: Bool = false, group: Int? = nil) {
             let url = URL(string: "https://\(outlets[source].1)/\(minutes)")!
             let a = Article(id: url, title: title, summary: text,
                             date: Date().addingTimeInterval(-Double(minutes * 60)))
@@ -183,28 +182,19 @@ extension NewsReader {
             items[source].append(a)
             if read { seen.append(a) }
             guard let rating else { return }
-            var score = Score.Assessment(reach: history, depth: history, duration: history, structure: history,
-                                         uniqueness: history, confidence: .medium)
-            score.current = ["impact":rating, "context":rating, "urgency":rating, "scope":rating, "decisions":rating]
-            score.personal = ["connection":personal, "consequence":personal, "action":personal]
-            if minutes == 6 {
-                score.current = ["impact":6,"context":7,"urgency":9,"scope":7,"decisions":8]
-                score.personal = ["connection":9,"consequence":7,"action":9]
-                score.personalReason = "Deine geplante Bahnfahrt könnte betroffen sein. Prüfe vor der Abfahrt, welche Züge fahren."
-            }
             let reason = minutes == 6
-                ? "Der Streik betrifft den Fernverkehr am Freitag. Wer reisen will, muss kurzfristig umplanen."
-                : "Die Entscheidung hat kurzfristig spürbare Folgen. Wie lange sie anhalten, ist noch offen."
-            archive.scores[a.cacheKey] = Score(reason: reason, assessment: score, value: nil)
+                ? "Der bundesweite Streik zwingt viele Reisende, ihre Pläne für Freitag kurzfristig zu ändern."
+                : "Die Entscheidung hat über den Einzelfall hinaus Folgen."
+            archive.scores[a.cacheKey] = Score(reason: reason, value: rating)
         }
-        add(0, 6, "Bahnstreik am Freitag trifft den Fernverkehr", "Die Gewerkschaft hat zu einem 24-stündigen Streik aufgerufen. Die Bahn will am Abend einen Ersatzfahrplan vorlegen.", 7, group: nil, personal: 8)
+        add(0, 6, "Bahnstreik am Freitag trifft den Fernverkehr", "Die Gewerkschaft hat zu einem 24-stündigen Streik aufgerufen. Die Bahn will am Abend einen Ersatzfahrplan vorlegen.", 8)
         add(1, 11, "Welche Züge am Freitag noch fahren", "Auf den wichtigsten Strecken sollen einzelne Verbindungen bestehen bleiben. Im Regionalverkehr gibt es Unterschiede.", 6, true, group: 0)
-        add(3, 18, "Tokio verlängert die Öffnungszeiten der Bezirksämter", "An zwei Abenden pro Woche sollen die Schalter bis 20 Uhr geöffnet bleiben. Der Versuch startet im Januar.", 4, true, personal: 6)
-        add(2, 27, "Neue Regeln für den Schutz der Weltmeere beschlossen", "Die Vertragsstaaten einigen sich auf gemeinsame Standards für Schutzgebiete auf hoher See.", 5, history: 7)
+        add(3, 18, "Tokio verlängert die Öffnungszeiten der Bezirksämter", "An zwei Abenden pro Woche sollen die Schalter bis 20 Uhr geöffnet bleiben. Der Versuch startet im Januar.", 6, true)
+        add(2, 27, "Neue Regeln für den Schutz der Weltmeere beschlossen", "Die Vertragsstaaten einigen sich auf gemeinsame Standards für Schutzgebiete auf hoher See.", 7)
         add(5, 33, "Bahnausfälle auch in Sachsen erwartet", "Der Warnstreik am Freitag betrifft auch die Verbindungen von Dresden nach Berlin und Leipzig.", 5, group: 0)
         add(4, 45, "Neue Satelliten liefern genauere Karten für den Hochwasserschutz", "Ein frei verfügbarer Datensatz soll kleinere Gemeinden bei der Planung unterstützen.", nil, true)
         add(6, 53, "Winterpause für die Hütten am Alpenhauptkamm", "Die letzten bewirtschafteten Hütten schließen nach dem Wochenende.", 2, true)
-        add(3, 68, "Nachtzüge zwischen Tokio und Nagano im Gespräch", "Eine neue Verbindung soll die Anreise in die Berge erleichtern.", 5, personal: 7)
+        add(3, 68, "Nachtzüge zwischen Tokio und Nagano im Gespräch", "Eine neue Verbindung soll die Anreise in die Berge erleichtern.", 7)
         add(2, 79, "Forschungsschiff kartiert den Nordatlantik", "Das Team kehrt nach drei Monaten auf See zurück.", 3)
         add(4, 98, "Kompaktere Akkus für den Nahverkehr", "Ein Pilotprojekt erprobt die neue Technik in Linienbussen.", 4)
         add(0, 142, "Städte wollen mehr Platz für Radfahrer schaffen", "Die ersten Bauarbeiten sollen im Frühling beginnen.", 6)

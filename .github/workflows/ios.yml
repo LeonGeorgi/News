@@ -20,7 +20,7 @@ jobs:
           xcrun simctl install "$device" "$RUNNER_TEMP/Preview/Build/Products/Debug-iphonesimulator/News.app"
           xcrun simctl status_bar "$device" override --time '09:41' --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
           mkdir -p Screens
-          for scene in Home Meldungen Gruppe Filter Score Dunkel; do
+          for scene in Home Meldungen Gruppe Filter Score Skala Dunkel; do
             if [[ "$scene" == "Dunkel" ]]; then xcrun simctl ui "$device" appearance dark; fi
             xcrun simctl launch --terminate-running-process "$device" de.leongeorgi.News -AppleLanguages '(de)' -AppleLocale de_DE -demoScene "$scene"
             if [[ "$scene" == "Home" ]]; then sleep 8; else sleep 5; fi

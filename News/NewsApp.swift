@@ -72,7 +72,11 @@ struct NewsView: View {
             }
             .refreshable { await reader.refresh() }
             .navigationDestination(for: Destination.self) { destination in
-                ArticleList(reader: reader, source: destination.source)
+                if Demo.scene == "Skala" {
+                    ScaleView(selected: 8)
+                } else {
+                    ArticleList(reader: reader, source: destination.source)
+                }
             }
             .alert("Feed hinzufügen", isPresented: $adding) {
                 TextField("https://…", text: $address)

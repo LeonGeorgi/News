@@ -23,13 +23,13 @@ struct ArticleList: View {
         let filter = range
         let matching = reader.filtered(articles, by: readFilter)
         let visible = filter == .all ? matching : matching.filter {
-            filter.includes(reader.score(for: $0)?.displayedValue)
+            filter.includes(reader.score(for: $0)?.value)
         }
         let active = [readFilter == .all ? nil : readFilter.rawValue, filter == .all ? nil : filter.label]
             .compactMap { $0 }.joined(separator: " · ")
         let events = reader.events(for: visible, in: source)
         let count = "\(events.count) \(events.count == 1 ? "Ereignis" : "Ereignisse") · \(visible.count) Artikel"
-        let batch = reader.archive.pending(matching, hasProfile: !reader.profile.isEmpty)
+        let batch = reader.archive.pending(matching)
         let sources = source.map { [$0] } ?? reader.feeds
         let failures = sources.filter { reader.failed.contains($0) }
         return List {
@@ -41,7 +41,10 @@ struct ArticleList: View {
             if !active.isEmpty && !showingFilter && !articles.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("\(active) · \(count)").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(active).fontWeight(.medium)
+                            Text(count).font(.footnote).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("Zurücksetzen") {
                             readFilter = .all
@@ -63,7 +66,7 @@ struct ArticleList: View {
                 }
             }
             ForEach(events) { event in
-                EventRow(event: event, reader: reader) { article in
+                EventRow(event: event, reader: reader, readFilter: readFilter) { article in
                     reading = article
                     if !reader.isRead(article) { reader.setRead(true, for: [article]) }
                 }
@@ -146,6 +149,7 @@ struct ArticleList: View {
 private struct EventRow: View {
     let event: NewsEvent
     let reader: NewsReader
+    let readFilter: ReadFilter
     let open: (Article) -> Void
     @State private var expanded = Demo.scene == "Gruppe"
 
@@ -163,8 +167,9 @@ private struct EventRow: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(others == 1 ? "1 weiterer Artikel" : "\(others) weitere Artikel")
-                        if left > 0 {
+                        if readFilter == .all && left > 0 {
                             Text("· \(left) ungelesen")
+                                .foregroundStyle(reader.isRead(event.lead) ? Color.accentColor : Color.secondary)
                         }
                         Image(systemName: "chevron.down")
                             .font(.caption.bold())
@@ -202,7 +207,7 @@ private struct EventRow: View {
     }
 
     private func row(_ article: Article, compact: Bool) -> some View {
-        let source = event.feedByArticle[article.id]
+        let source = event.sources[article.id]
         return ArticleRow(article: article, feed: source.flatMap { reader.contents[$0] },
                           compact: compact, reader: reader) { open(article) }
     }
@@ -225,19 +230,23 @@ private struct ArticleRow: View {
                 Text(feed?.title ?? article.publisher)
                     .font(.footnote.weight(.medium)).lineLimit(1)
                 if let date = article.date {
-                    Text(date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    TimelineView(.everyMinute) { context in
+                        Text(context.date.timeIntervalSince(date) < 60 ? "gerade eben" :
+                             date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))
+                    }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if let score, score.assessment?.best != nil {
+                if let score {
                     ScoreView(score: score, title: article.title)
                         .fixedSize(horizontal: true, vertical: false)
                 } else if reader.scoring.contains(article.cacheKey) {
                     ProgressView().controlSize(.small)
-                } else if score == nil {
+                } else {
                     Button("Bewerten", systemImage: "chart.bar") { reader.rate([article]) }
                         .font(.footnote)
                         .buttonStyle(.borderless)
+                        .layoutPriority(1)
                         .disabled(!reader.scoring.isEmpty)
                 }
             }
@@ -246,7 +255,7 @@ private struct ArticleRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(article.title)
                         .font(.system(compact ? .body : .title3, design: .serif, weight: read ? .regular : .semibold))
-                        .foregroundStyle(read ? Color.secondary : Color.primary)
+                        .foregroundStyle(read ? Color.primary.opacity(0.68) : Color.primary)
                         .overlay(alignment: .topLeading) {
                             if !read {
                                 Circle().fill(.blue).frame(width: 8, height: 8)
@@ -270,16 +279,8 @@ private struct ArticleRow: View {
                 }
             }
 
-            if let score, score.assessment?.best == nil {
-                ScoreView(score: score, title: article.title)
-            }
             if reader.previews[article.cacheKey] != nil {
                 Text("Vorläufig").font(.caption).foregroundStyle(.secondary)
-            } else if let score, !reader.scoring.contains(article.cacheKey), score.needsUpdate(hasProfile: !reader.profile.isEmpty) {
-                Button("Bewertung aktualisieren",
-                       systemImage: "chart.bar") { reader.rate([article]) }
-                    .buttonStyle(.borderless).font(.subheadline)
-                    .disabled(!reader.scoring.isEmpty)
             }
         }
     }

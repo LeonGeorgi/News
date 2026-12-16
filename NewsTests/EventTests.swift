@@ -91,13 +91,13 @@ final class EventTests: XCTestCase {
         XCTAssertEqual(groups.map(\.id), [lead.cacheKey, unrelated.cacheKey])
         XCTAssertEqual(groups.first?.lead.id, lead.id)
         XCTAssertEqual(groups.first?.related.map(\.id), [latest.id])
-        XCTAssertEqual(groups.first?.sources, ["A", "C"])
+        XCTAssertEqual(groups.first?.sources, [latest.id: "A", lead.id: "C"])
 
         let tied = NewsEvent.group(articles, ids: ids, sources: sources) { _ in 4 }
         XCTAssertEqual(tied.first?.lead.id, latest.id)
         let filtered = NewsEvent.group([latest], ids: ids, sources: sources) { _ in 4 }
         XCTAssertEqual(filtered.first?.id, lead.cacheKey)
-        XCTAssertEqual(filtered.first?.sources, ["A"])
+        XCTAssertEqual(filtered.first?.sources, [latest.id: "A"])
         XCTAssertTrue(filtered.first?.related.isEmpty == true)
     }
 
@@ -114,9 +114,9 @@ final class EventTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events.first?.sources.count, 2)
         XCTAssertEqual(events.first?.related.count, 1)
-        XCTAssertEqual(reader.archive.pending(all, hasProfile: false).count, 1)
+        XCTAssertEqual(reader.archive.pending(all).count, 1)
         let single = reader.events(for: reader.articles(for: "A"), in: "A")
-        XCTAssertEqual(single.first?.sources, ["A"])
+        XCTAssertEqual(single.first?.sources, [first.id: "A"])
         XCTAssertTrue(single.first?.related.isEmpty == true)
     }
 }
