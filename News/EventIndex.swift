@@ -19,7 +19,7 @@ actor EventIndex {
     }()
     private var models: [NLLanguage: NLEmbedding] = [:]
 
-    init(file: URL? = URL.cachesDirectory.appending(path: "NewsEvents-v1.plist")) {
+    init(file: URL? = URL.cachesDirectory.appending(path: "NewsEvents-v2.plist")) {
         self.file = file
     }
 
@@ -86,7 +86,7 @@ actor EventIndex {
                 return true
             }
         }
-        return EventSignature(text: text, language: language.rawValue, vector: vector, names: names)
+        return EventSignature(text: text, language: language.rawValue, vector: vector, names: names, title: article.title)
     }
 }
 
@@ -95,10 +95,15 @@ struct EventSignature: Codable {
     private let vector: [Float]
     private let words: Set<String>
     private let names: Set<String>
+    private let headline: Set<String>
 
-    init(text: String, language: String, vector: [Float], names: Set<String> = []) {
+    init(text: String, language: String, vector: [Float], names: Set<String> = [], title: String = "") {
         self.language = language
         self.names = names
+        // German headlines often share nouns and acronyms even when the summaries differ.
+        headline = Set(title.split { !$0.isLetter && !$0.isNumber }
+            .filter { $0.first?.isUppercase == true && ($0.count >= 4 || ($0.count >= 2 && $0.allSatisfy(\.isUppercase))) }
+            .map { $0.lowercased() })
         let length = vector.isEmpty ? 0 : sqrt(vDSP.dot(vector, vector))
         self.vector = length > 0 ? vector.map { $0 / length } : []
         let terms = text.lowercased().split { !$0.isLetter && !$0.isNumber }
@@ -109,6 +114,9 @@ struct EventSignature: Codable {
 
     func match(_ other: Self) -> Float? {
         guard language == other.language else { return nil }
+        if language == "de", let same = sameHeadlineSubject(as: other) {
+            return same ? 1 : nil
+        }
         let hasVectors = !vector.isEmpty && vector.count == other.vector.count
         let cosine = hasVectors ? vDSP.dot(vector, other.vector) : 0
         if hasVectors && cosine < 0.55 { return nil }
@@ -124,5 +132,19 @@ struct EventSignature: Codable {
         }
         let similarity = cosine + min(overlap, 0.6) * 0.25 + (sharedName ? 0.06 : 0)
         return similarity >= 0.78 ? similarity : nil
+    }
+
+    // Require two matching anchors plus a distinctive noun. "Handelsabkommen" can
+    // also appear in "Freihandelsabkommen". The two parties alone aren't enough.
+    private func sameHeadlineSubject(as other: Self) -> Bool? {
+        guard headline.count >= 3, headline.count == other.headline.count else { return nil }
+        if headline == other.headline {
+            return headline.contains { $0.count >= 8 } ? true : nil
+        }
+        guard headline.intersection(other.headline).count == headline.count - 1,
+              let a = headline.subtracting(other.headline).first,
+              let b = other.headline.subtracting(headline).first,
+              min(a.count, b.count) >= 8 else { return nil }
+        return a.hasSuffix(b) || b.hasSuffix(a)
     }
 }

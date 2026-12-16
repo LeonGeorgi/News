@@ -6,10 +6,10 @@ extension Score {
         return """
         Bewerte aus Sicht des Nutzers. \(question)
         \(principle)
-        Bewerte zum Meldedatum nur den Informationsgewinn des neuen Sachverhalts. \
-        Unterscheide die Schwere eines Ereignisses vom Nutzen, darüber informiert zu sein. \
-        Berücksichtige absehbare Langzeitfolgen. Persönliche Relevanz nur mit Profil, \
-        konkrete Betroffenheit wiegt stärker als Interesse.
+        Bewerte zum Meldedatum einschließlich absehbarer Langzeitfolgen. \
+        Trenne die Schwere des Ereignisses vom Informationswert. \
+        Gesellschaftliche, historische oder persönliche Bedeutung kann allein ausschlaggebend sein. \
+        Persönliches nur mit Profil, konkrete Betroffenheit zählt mehr als Interesse.
         \(scale)
         Bewerte jede id unabhängig, ohne Wissen zwischen Artikeln zu übertragen. \
         Gib pro id genau einen ganzzahligen Score und \
@@ -68,7 +68,7 @@ struct ScoreBatch {
             ]
             input.append(["role": "developer", "content": [rules]])
             payload["prompt_cache_options"] = ["mode": "explicit"]
-            payload["prompt_cache_key"] = "news-relevance-v3"
+            payload["prompt_cache_key"] = "news-relevance-v4"
         }
         if !profile.isEmpty {
             input.append(["role": "user", "content": try json(["profile": profile])])
