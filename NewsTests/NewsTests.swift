@@ -275,7 +275,7 @@ final class NewsTests: XCTestCase {
         do {
             _ = try await readScore(json, complete: false)
             XCTFail("Accepted an incomplete stream")
-        } catch ChatError.response {}
+        } catch ChatError.interrupted {}
     }
 
     func testInsufficientInformationHasNoScore() async throws {
@@ -372,8 +372,88 @@ final class NewsTests: XCTestCase {
                 previewCount = $0.count
             }, usage: { _ in })
             XCTFail("An interrupted stream must not return final scores")
-        } catch ChatError.response {}
+        } catch ChatError.interrupted {}
         XCTAssertEqual(previewCount, 1)
+    }
+
+    private func rejection(_ status: Int, _ body: String) -> ScoringFailure {
+        let response = HTTPURLResponse(url: OAuth.resource, statusCode: status, httpVersion: nil,
+                                       headerFields: ["x-request-id": "req_test"])!
+        return ScoringFailure(response: response, data: Data(body.utf8))
+    }
+
+    @MainActor
+    func testSingleArticleAfterRejectedCacheOption() async throws {
+        let chat = ChatGPT()
+        let article = sample(1)
+        let batch = try ScoreBatch([article], profile: "Profiltext")
+        var requests: [[String: Any]] = []
+        let lines = try await chat.openStream(batch, model: "test") { body in
+            requests.append(try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any]))
+            if requests.count == 1 {
+                throw self.rejection(400, #"{"error":{"code":"unsupported_parameter","param":"prompt_cache_options"}}"#)
+            }
+            return try self.stream("""
+            {"results":[{"id":1,"reason":"Neue Regel.","assessment":{"history":[1,2,3,4,5],
+            "current":[3,2,1,4,5],"confidence":"mittel","personal":[0,0,0],"personalReason":null}}]}
+            """)
+        }
+        let results = try await batch.read(lines, usage: { _ in })
+        XCTAssertEqual(results[article.cacheKey]?.displayedValue, 3)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertNotNil(requests.first?["prompt_cache_options"])
+        let fallback = try XCTUnwrap(requests.last)
+        XCTAssertNil(fallback["prompt_cache_options"])
+        XCTAssertNil(fallback["prompt_cache_key"])
+        XCTAssertEqual(fallback["instructions"] as? String, Score.instructions(personal: true))
+        let original = try XCTUnwrap(requests.first?["input"] as? [[String: Any]])
+        XCTAssertEqual(fallback["input"] as? NSArray, Array(original.dropFirst()) as NSArray)
+        XCTAssertEqual(fallback["stream"] as? Bool, true)
+        XCTAssertEqual(fallback["store"] as? Bool, false)
+        let next = try await chat.openStream(batch, model: "test") { $0 }
+        XCTAssertEqual(next, try batch.body(model: "test", basic: true))
+    }
+
+    @MainActor
+    func testOnlyRetryRejectedOptionsOnce() async throws {
+        let chat = ChatGPT()
+        let batch = try ScoreBatch([sample(1)], profile: "")
+        for (status, reason, attempts) in [
+            (400, #"{"detail":"Unknown parameter prompt_cache_breakpoint"}"#, 2),
+            (400, #"{"error":{"code":"invalid_json_schema","param":"text.format.schema"}}"#, 2),
+            (400, #"{"error":{"code":"context_length_exceeded","param":"input"}}"#, 1),
+            (429, #"{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}"#, 1),
+            (503, #"{"detail":"Internal routing unavailable"}"#, 1)
+        ] {
+            var calls = 0
+            do {
+                try await chat.openStream(batch, model: "test") { _ -> Void in
+                    calls += 1
+                    throw self.rejection(status, reason)
+                }
+                XCTFail("Expected rejection")
+            } catch let failure as ScoringFailure {
+                XCTAssertEqual(failure.requestID, "req_test")
+                XCTAssertTrue(failure.localizedDescription.contains("HTTP \(status)"))
+            }
+            XCTAssertEqual(calls, attempts)
+        }
+    }
+
+    func testStreamFailureReportsCodeAndParameter() async throws {
+        let batch = try ScoreBatch([sample(1)], profile: "")
+        let lines = AsyncStream<String> { sender in
+            sender.yield(#"data:{"type":"response.failed","response":{"error":{"code":"invalid_request","param":"input"}}}"#)
+            sender.finish()
+        }
+        do {
+            _ = try await batch.read(lines, usage: { _ in })
+            XCTFail("Expected stream failure")
+        } catch let failure as ScoringFailure {
+            XCTAssertEqual(failure.code, "invalid_request")
+            XCTAssertEqual(failure.parameter, "input")
+            XCTAssertFalse(failure.rejectedOptions)
+        }
     }
 
     func testStableBatchBody() throws {

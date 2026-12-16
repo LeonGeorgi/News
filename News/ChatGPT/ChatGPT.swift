@@ -17,6 +17,7 @@ struct Account: Codable, Identifiable {
 @MainActor @Observable
 final class ChatGPT {
     private var session = Session.load()
+    @ObservationIgnored var basicScoringModel: String?
     var accounts: [Account] { session.accounts }
     var active: Account? { accounts.first { $0.id == session.activeID } }
 
@@ -105,22 +106,15 @@ private struct Session: Codable {
 }
 
 enum ChatError: LocalizedError {
-    case login, permission, limit, response, revocation, storage
-
-    static func api(_ code: String?) -> ChatError {
-        switch code {
-        case "subscription_sharing_usage_limit_exceeded": .limit
-        case "subscription_sharing_usage_unavailable": .permission
-        default: .response
-        }
-    }
+    case login, permission, limit, response, interrupted, revocation, storage
 
     var errorDescription: String? {
         switch self {
         case .login: "Bitte melde dich in den Einstellungen erneut bei ChatGPT an."
         case .permission: "Dein ChatGPT-Tarif ist für diese App nicht freigegeben."
         case .limit: "Dein ChatGPT-Limit ist erreicht. Prüfe die Nutzung in den Einstellungen."
-        case .response: "ChatGPT hat keine gültige Bewertung geliefert."
+        case .response: "Die Bewertung war unvollständig oder enthielt ungültige Werte."
+        case .interrupted: "Die Übertragung der Bewertung wurde unterbrochen. Bitte versuche es erneut."
         case .revocation: "Lokal abgemeldet. Trenne die Verbindung bei Bedarf auch in ChatGPT."
         case .storage: "Die Anmeldung konnte nicht im Schlüsselbund gespeichert werden."
         }

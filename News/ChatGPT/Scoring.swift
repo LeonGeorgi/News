@@ -36,16 +36,19 @@ extension Score {
         """
     }
 
-    static func format(personal: Bool) -> [String: Any] {
+    static func format(personal: Bool, basic: Bool = false) -> [String: Any] {
         typealias Schema = [String: Any]
         func object(_ fields: Schema) -> Schema {
             ["type": "object", "additionalProperties": false,
              "required": fields.keys.sorted(), "properties": fields]
         }
         func points(_ rubric: Rubric) -> Schema {
-            let count = rubric.criteria.count
-            return ["type": "array", "minItems": count, "maxItems": count,
-                    "items": ["type": "integer", "minimum": 0, "maximum": 10]]
+            var array: Schema = ["type": "array", "items": ["type": "integer", "minimum": 0, "maximum": 10]]
+            if !basic {
+                array["minItems"] = rubric.criteria.count
+                array["maxItems"] = rubric.criteria.count
+            }
+            return array
         }
         var assessment: Schema = [
             "current": points(.current), "history": points(.history),
@@ -77,7 +80,7 @@ struct ScoreBatch {
         self.profile = profile
     }
 
-    func body(model: String) throws -> Data {
+    func body(model: String, basic: Bool = false) throws -> Data {
         let items = articles.enumerated().map { offset, article -> [String: Any] in
             var item: [String: Any] = ["id": offset + 1, "title": article.title,
                                        "summary": String(article.summary.prefix(4000))]
@@ -85,22 +88,28 @@ struct ScoreBatch {
             return item
         }
 
-        // Cache only the shared rubric. Profile and articles stay outside the prefix.
-        let rules: [String: Any] = [
-            "type": "input_text", "text": Score.instructions(personal: personal),
-            "prompt_cache_breakpoint": ["mode": "explicit"]
+        var payload: [String: Any] = [
+            "model": model, "stream": true, "store": false,
+            "text": ["format": Score.format(personal: personal, basic: basic)]
         ]
-        var input: [[String: Any]] = [["role": "developer", "content": [rules]]]
+        var input: [[String: Any]] = []
+        let instructions = Score.instructions(personal: personal)
+        if basic {
+            payload["instructions"] = instructions
+        } else {
+            let rules: [String: Any] = [
+                "type": "input_text", "text": instructions,
+                "prompt_cache_breakpoint": ["mode": "explicit"]
+            ]
+            input.append(["role": "developer", "content": [rules]])
+            payload["prompt_cache_options"] = ["mode": "explicit"]
+            payload["prompt_cache_key"] = personal ? "news-profile-v2" : "news-general-v2"
+        }
         if personal {
             input.append(["role": "user", "content": try json(["profile": profile])])
         }
         input.append(["role": "user", "content": try json(["articles": items])])
-        let payload: [String: Any] = [
-            "model": model, "prompt_cache_options": ["mode": "explicit"],
-            "text": ["format": Score.format(personal: personal)],
-            "prompt_cache_key": personal ? "news-profile-v2" : "news-general-v2",
-            "input": input, "stream": true, "store": false
-        ]
+        payload["input"] = input
         return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     }
 
@@ -211,8 +220,10 @@ struct ScoreBatch {
         let decoder = JSONDecoder()
         var output = OutputBuffer()
         var previews: [String: Score] = [:]
-        for try await line in lines where line.hasPrefix("data: ") {
-            let event = try decoder.decode(Event.self, from: Data(line.dropFirst(6).utf8))
+        for try await line in lines where line.hasPrefix("data:") {
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            let event = try decoder.decode(Event.self, from: Data(payload.utf8))
             switch event.type {
             case "response.output_text.delta":
                 for data in output.append(event.delta ?? "") {
@@ -225,25 +236,30 @@ struct ScoreBatch {
                 usage(event.response?.usage)
                 try Task.checkCancellation()
                 return try scores(from: output.data)
-            case "response.failed", "response.incomplete", "error":
+            case "response.incomplete":
                 usage(event.response?.usage)
-                throw ChatError.api(event.response?.error?.code ?? event.code)
+                throw ChatError.interrupted
+            case "response.failed", "error":
+                usage(event.response?.usage)
+                let failure = event.response?.error ?? event.error
+                throw ScoringFailure(code: failure?.code ?? event.code, parameter: failure?.param ?? event.param)
             default: continue
             }
         }
-        throw ChatError.response
+        throw ChatError.interrupted
     }
 
     private struct Event: Decodable {
+        struct Failure: Decodable { let code, param: String? }
         struct Response: Decodable {
-            struct Failure: Decodable { let code: String? }
             let error: Failure?
             let usage: TokenCounts?
         }
         let type: String
         let delta: String?
         let response: Response?
-        let code: String?
+        let error: Failure?
+        let code, param: String?
     }
 }
 
@@ -256,15 +272,42 @@ extension ChatGPT {
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try batch.body(model: model)
-
         var entry = RequestUsage(model: model, count: batch.articles.count)
         defer { report(entry) }
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        try check(response)
-        let results = try await batch.read(bytes.lines, preview: preview) { entry.tokens = $0 }
-        entry.success = true
-        return results
+        do {
+            let bytes = try await openStream(batch, model: model) { body in
+                request.httpBody = body
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                if http.statusCode != 200 {
+                    var data = Data()
+                    for try await byte in bytes.prefix(8192) { data.append(byte) }
+                    throw ScoringFailure(response: http, data: data)
+                }
+                return bytes
+            }
+            let results = try await batch.read(bytes.lines, preview: preview) { entry.tokens = $0 }
+            entry.success = true
+            return results
+        } catch {
+            entry.failure = error.localizedDescription
+            entry.requestID = (error as? ScoringFailure)?.requestID
+            throw error
+        }
+    }
+
+    // Only a rejected HTTP request can be retried. Never replay an accepted stream.
+    func openStream<Stream>(_ batch: ScoreBatch, model: String,
+                            send: (Data) async throws -> Stream) async throws -> Stream {
+        let basic = basicScoringModel == model
+        do {
+            return try await send(batch.body(model: model, basic: basic))
+        } catch let failure as ScoringFailure where !basic && failure.rejectedOptions {
+            try Task.checkCancellation()
+            let stream = try await send(batch.body(model: model, basic: true))
+            basicScoringModel = model
+            return stream
+        }
     }
 
     private func availableModel(_ token: String) async throws -> String {
@@ -275,21 +318,12 @@ extension ChatGPT {
         var request = URLRequest(url: OAuth.resource.appending(path: "models"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else { throw ScoringFailure(response: http, data: data) }
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
         guard let model = catalog.models.first(where: { $0.visibility == "list" }) else {
             throw ChatError.permission
         }
         return model.slug
-    }
-
-    private func check(_ response: URLResponse) throws {
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case 200: return
-        case 401: throw ChatError.login
-        case 403: throw ChatError.permission
-        case 429: throw ChatError.limit
-        default: throw ChatError.response
-        }
     }
 }

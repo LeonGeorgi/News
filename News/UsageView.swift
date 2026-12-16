@@ -20,6 +20,8 @@ struct RequestUsage: Codable, Identifiable {
     let count: Int
     var tokens: TokenCounts?
     var success = false
+    var failure: String?
+    var requestID: String?
 }
 
 struct UsageView: View {
@@ -38,6 +40,12 @@ struct UsageView: View {
             ForEach(requests.reversed()) { entry in
                 DisclosureGroup {
                     LabeledContent("Modell", value: entry.model)
+                    if let failure = entry.failure {
+                        Text(failure).font(.footnote).textSelection(.enabled)
+                    }
+                    if let requestID = entry.requestID {
+                        LabeledContent("Anfrage-ID", value: requestID).font(.footnote).textSelection(.enabled)
+                    }
                     if let tokens = entry.tokens {
                         LabeledContent("Eingabe", value: tokens.input_tokens, format: .number)
                         if let cached = tokens.input_tokens_details?.cached_tokens {
