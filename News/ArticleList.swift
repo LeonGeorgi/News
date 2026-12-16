@@ -18,7 +18,7 @@ struct ArticleList: View {
     }
 
     var body: some View {
-        let articles = reader.articles(for: source)
+        let articles = reader.articles(for: source, includingCopies: true)
         let filter = range
         let visible = filter == .all ? articles : articles.filter {
             filter.includes(reader.score(for: $0)?.displayedValue)
@@ -45,14 +45,8 @@ struct ArticleList: View {
                 .font(.subheadline)
                 .buttonStyle(.borderless)
             }
-            ForEach(visible) { article in
-                ArticleRow(article: article, score: reader.score(for: article),
-                           provisional: reader.previews[article.cacheKey] != nil,
-                           scoring: reader.scoring, hasProfile: !reader.profile.isEmpty) {
-                    reading = article
-                } rate: {
-                    reader.rate([article])
-                }
+            ForEach(reader.events(for: visible, in: source)) { event in
+                EventRow(event: event, reader: reader) { reading = $0 }
             }
         }
         .listStyle(.plain)
@@ -125,6 +119,56 @@ struct ArticleList: View {
     }
 }
 
+private struct EventRow: View {
+    let event: NewsEvent
+    let reader: NewsReader
+    let open: (Article) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            row(event.lead)
+            if !event.related.isEmpty {
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 3) {
+                            ForEach(event.sources.prefix(4), id: \.self) { source in
+                                FeedIcon(urls: reader.contents[source]?.iconURLs ?? [], size: 18)
+                            }
+                        }
+                        Text("\(event.related.count + 1) Artikel · \(event.sources.count) \(event.sources.count == 1 ? "Quelle" : "Quellen")")
+                        Spacer()
+                        Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityValue(expanded ? "Ausgeklappt" : "Eingeklappt")
+                if expanded {
+                    ForEach(event.related) { article in
+                        Divider()
+                        row(article)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func row(_ article: Article) -> some View {
+        ArticleRow(article: article, score: reader.score(for: article),
+                   provisional: reader.previews[article.cacheKey] != nil,
+                   scoring: reader.scoring, hasProfile: !reader.profile.isEmpty) {
+            open(article)
+        } rate: {
+            reader.rate([article])
+        }
+    }
+}
+
 private struct ArticleRow: View {
     let article: Article
     let score: Score?
@@ -139,7 +183,7 @@ private struct ArticleRow: View {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text((article.id.host ?? "").replacingOccurrences(of: "www.", with: ""))
+                        Text(article.publisher)
                         Spacer()
                         if let date = article.date { Text(date, style: .relative) }
                     }
@@ -169,7 +213,6 @@ private struct ArticleRow: View {
                     .disabled(!scoring.isEmpty)
             }
         }
-        .padding(.vertical, 10)
     }
 }
 

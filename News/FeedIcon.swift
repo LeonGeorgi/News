@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FeedIcon: View {
     let urls: [URL]
+    var size: CGFloat = 28
     @State private var image: UIImage?
 
     var body: some View {
@@ -9,12 +10,12 @@ struct FeedIcon: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                Image(systemName: "globe").font(.title3).foregroundStyle(.secondary)
+                Image(systemName: "globe").font(.system(size: size * 0.7)).foregroundStyle(.secondary)
             }
         }
-        .frame(width: 28, height: 28)
+        .frame(width: size, height: size)
         .background(Color(.tertiarySystemFill))
-        .clipShape(.rect(cornerRadius: 6))
+        .clipShape(.rect(cornerRadius: size * 0.22))
         .accessibilityHidden(true)
         .task(id: urls) {
             image = nil

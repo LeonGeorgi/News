@@ -39,8 +39,13 @@ struct NewsArchive: Codable {
     }
 
     func pending(_ articles: [Article], hasProfile: Bool) -> [Article] {
-        Array(articles.lazy.filter { article in
-            self.scores[article.cacheKey]?.needsUpdate(hasProfile: hasProfile) ?? true
-        }.prefix(ScoreBatch.limit))
+        var seen = Set<String>()
+        var pending: [Article] = []
+        for article in articles where seen.insert(article.cacheKey).inserted {
+            guard scores[article.cacheKey]?.needsUpdate(hasProfile: hasProfile) ?? true else { continue }
+            pending.append(article)
+            if pending.count == ScoreBatch.limit { break }
+        }
+        return pending
     }
 }

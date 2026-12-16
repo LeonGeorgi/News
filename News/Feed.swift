@@ -33,11 +33,11 @@ struct Article: Identifiable {
         return parts.url ?? url
     }
 
-    static func unique(_ items: [Article]) -> [Article] {
+    static func unique(_ items: [Article], includingCopies: Bool = false) -> [Article] {
         var urls = Set<URL>()
         var content = Set<String>()
         return items.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            .filter { urls.insert($0.id).inserted && content.insert($0.cacheKey).inserted }
+            .filter { urls.insert($0.id).inserted && (includingCopies || content.insert($0.cacheKey).inserted) }
     }
 }
 

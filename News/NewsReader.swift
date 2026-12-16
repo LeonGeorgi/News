@@ -13,6 +13,8 @@ final class NewsReader {
     private(set) var scoring = Set<String>()
     private(set) var previews: [String: Score] = [:]
     var archive = NewsArchive()
+    private let eventIndex = EventIndex()
+    private(set) var eventIDs: [String: String] = [:]
     var profile = UserDefaults.standard.string(forKey: "profile") ?? ""
     var error: String?
     private var loaded = false
@@ -21,9 +23,9 @@ final class NewsReader {
         contents[source]?.title ?? URL(string: source)?.host ?? source
     }
 
-    func articles(for source: String?) -> [Article] {
+    func articles(for source: String?, includingCopies: Bool = false) -> [Article] {
         if let source { return contents[source]?.articles ?? [] }
-        return Article.unique(feeds.flatMap { contents[$0]?.articles ?? [] })
+        return Article.unique(feeds.flatMap { contents[$0]?.articles ?? [] }, includingCopies: includingCopies)
     }
 
     func score(for article: Article) -> Score? {
@@ -62,6 +64,9 @@ final class NewsReader {
                 }
             }
         }
+        guard !Task.isCancelled else { return }
+        let ids = await eventIndex.update(articles(for: nil))
+        if !Task.isCancelled { eventIDs = ids }
     }
 
     func updateFeeds() async {
