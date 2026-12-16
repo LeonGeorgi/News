@@ -4,16 +4,16 @@ permissions:
   contents: read
 jobs:
   screenshots:
-    runs-on: macos-15
-    timeout-minutes: 20
+    runs-on: macos-26
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Capture News on the iPhone simulator
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | (map(select(.name == "iPhone 16 Pro"))[0] // .[0]).udid')
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | (map(select(.name == "iPhone 17 Pro"))[0] // .[0]).udid')
           xcrun simctl boot "$device" || true
           xcodebuild build -quiet -project News.xcodeproj -scheme News -configuration Debug -derivedDataPath "$RUNNER_TEMP/Preview" -destination "platform=iOS Simulator,id=$device"
           xcrun simctl bootstatus "$device" -b
@@ -26,8 +26,20 @@ jobs:
             if [[ "$scene" == "Home" ]]; then sleep 8; else sleep 5; fi
             xcrun simctl io "$device" screenshot "Screens/News-$scene.png"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: News-Simulator
           path: Screens/*.png
           retention-days: 5
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: 5ad49acd3852698af431a4eff0682388731d076d
+          path: production
+      - name: Test the production app without samples
+        working-directory: production
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl uninstall "$device" de.leongeorgi.News
+          xcodebuild test -quiet -project News.xcodeproj -scheme News -parallel-testing-enabled NO -destination "platform=iOS Simulator,id=$device"
