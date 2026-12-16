@@ -91,7 +91,7 @@ struct NewsView: View {
             await reader.updateFeeds()
         }
         .sheet(isPresented: $reader.settings, onDismiss: reader.settingsClosed) {
-            SettingsView(feeds: $reader.feeds, profile: $reader.profile, chat: reader.chat,
+            SettingsView(feeds: $reader.feeds, contents: reader.contents, profile: $reader.profile, chat: reader.chat,
                          wantsScore: reader.pending != nil, requests: reader.archive.requests)
         }
         .alert("News", isPresented: .init(
@@ -108,7 +108,8 @@ struct NewsView: View {
         let title = reader.title(for: source)
         let url = URL(string: source)
         let sameTitle = reader.feeds.contains { $0 != source && reader.title(for: $0) == title }
-        return HStack {
+        return HStack(spacing: 12) {
+            FeedIcon(urls: feed?.iconURLs ?? [])
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline).lineLimit(2)
                 if reader.failed.contains(source) {

@@ -44,10 +44,12 @@ struct Article: Identifiable {
 struct FeedContent {
     let title: String?
     let articles: [Article]
+    var iconURLs: [URL] = []
 }
 
 final class Feed: NSObject, XMLParserDelegate {
     private var title: String?
+    private var website, icon, logo: String?
     private var elements: [String] = []
     private var hasChannel = false
     private var articles: [Article] = []
@@ -64,14 +66,30 @@ final class Feed: NSObject, XMLParserDelegate {
     static func load(_ url: URL) async throws -> FeedContent {
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try Feed().parse(data)
+        return try Feed().parse(data, baseURL: response.url ?? url)
     }
 
-    func parse(_ data: Data) throws -> FeedContent {
+    func parse(_ data: Data, baseURL: URL? = nil) throws -> FeedContent {
         let parser = XMLParser(data: data)
         parser.delegate = self
         guard parser.parse(), hasChannel || !articles.isEmpty else { throw URLError(.cannotParseResponse) }
-        return FeedContent(title: title, articles: Article.unique(articles))
+        return FeedContent(title: title, articles: Article.unique(articles), iconURLs: iconURLs(relativeTo: baseURL))
+    }
+
+    private func iconURLs(relativeTo baseURL: URL?) -> [URL] {
+        func resolve(_ value: String?) -> URL? {
+            guard let value, !value.isEmpty, let url = URL(string: value, relativeTo: baseURL),
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+                  ["http", "https"].contains(parts.scheme ?? ""), parts.host != nil else { return nil }
+            parts.scheme = "https"
+            return parts.url
+        }
+
+        let site = resolve(website) ?? baseURL
+        let favicon = site.flatMap { URL(string: "/favicon.ico", relativeTo: $0)?.absoluteURL }
+        let touchIcon = site.flatMap { URL(string: "/apple-touch-icon.png", relativeTo: $0)?.absoluteURL }
+        var seen = Set<URL>()
+        return [resolve(icon), favicon, resolve(logo), touchIcon].compactMap { $0 }.filter { seen.insert($0).inserted }
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
@@ -80,8 +98,14 @@ final class Feed: NSObject, XMLParserDelegate {
         if name == "channel" || name == "feed" { hasChannel = true }
         text = ""
         if name == "item" || name == "entry" { fields = [:] }
-        if name == "link", let url = attributes["href"], (attributes["rel"] ?? "alternate") == "alternate" {
-            fields?["link"] = url
+        if name == "link", let url = attributes["href"] {
+            let rel = attributes["rel"] ?? "alternate"
+            if elements.dropLast().last == "feed" {
+                if rel == "alternate" { website = url }
+                if rel == "icon" { icon = url }
+            } else if rel == "alternate" {
+                fields?["link"] = url
+            }
         }
     }
 
@@ -95,9 +119,18 @@ final class Feed: NSObject, XMLParserDelegate {
                 qualifiedName: String?) {
         elements.removeLast()
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name == "title", elements.last == "channel" || elements.last == "feed" {
-            let name = plain(value)
-            if !name.isEmpty { title = name }
+        if elements.last == "channel" || elements.last == "feed" {
+            switch name {
+            case "title":
+                let name = plain(value)
+                if !name.isEmpty { title = name }
+            case "link" where !value.isEmpty: website = value
+            case "icon": icon = value
+            case "logo": logo = value
+            default: break
+            }
+        } else if name == "url", elements.suffix(2) == ["channel", "image"] {
+            logo = value
         }
         guard fields != nil else { return }
         if !value.isEmpty { fields?[name] = value }

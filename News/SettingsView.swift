@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Binding var feeds: [String]
+    let contents: [String: FeedContent]
     @Binding var profile: String
     let chat: ChatGPT
     let wantsScore: Bool
@@ -83,7 +84,10 @@ struct SettingsView: View {
 
                 Section("Feeds") {
                     ForEach(feeds, id: \.self) { feed in
-                        Text(feed).font(.subheadline)
+                        HStack(spacing: 12) {
+                            FeedIcon(urls: contents[feed]?.iconURLs ?? [])
+                            Text(feed).font(.subheadline)
+                        }
                     }
                     .onDelete { feeds.remove(atOffsets: $0) }
                     HStack {

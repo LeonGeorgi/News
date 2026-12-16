@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import News
 
 final class NewsTests: XCTestCase {
@@ -30,7 +31,8 @@ final class NewsTests: XCTestCase {
     func testRSS() throws {
         let xml = """
         <rss><channel><title><![CDATA[Stadt & Land]]></title>
-        <image><title>Logo</title></image>
+        <link>http://publisher.example/region/</link>
+        <image><title>Logo</title><url>https://cdn.example/logo.png</url><link>https://cdn.example/</link></image>
         <item>
           <title>Stadt &amp; Region</title>
           <link>https://example.org/news</link>
@@ -40,6 +42,10 @@ final class NewsTests: XCTestCase {
         """
         let content = try Feed().parse(Data(xml.utf8))
         XCTAssertEqual(content.title, "Stadt & Land")
+        XCTAssertEqual(content.iconURLs.map(\.absoluteString), [
+            "https://publisher.example/favicon.ico", "https://cdn.example/logo.png",
+            "https://publisher.example/apple-touch-icon.png"
+        ])
         XCTAssertEqual(content.articles.count, 1)
         let first = try XCTUnwrap(content.articles.first)
         XCTAssertEqual(first.title, "Stadt & Region")
@@ -49,17 +55,52 @@ final class NewsTests: XCTestCase {
 
     func testAtom() throws {
         let xml = """
-        <feed xmlns="http://www.w3.org/2005/Atom"><title>Politik &amp; Wirtschaft</title><entry>
+        <feed xmlns="http://www.w3.org/2005/Atom"><title>Politik &amp; Wirtschaft</title>
+        <link href="https://publisher.example/politik"/>
+        <link rel="self" href="https://feeds.example/news/atom.xml"/>
+        <icon>icon.png</icon><logo>/logo.png</logo>
+        <entry>
           <title>Reform</title><link href="https://example.org/story"/>
           <link rel="self" href="https://example.org/entry.xml"/>
           <updated>2026-12-16T09:00:00.000Z</updated><summary>Ein Test</summary>
         </entry></feed>
         """
-        let content = try Feed().parse(Data(xml.utf8))
+        let content = try Feed().parse(Data(xml.utf8), baseURL: URL(string: "https://feeds.example/news/atom.xml"))
         XCTAssertEqual(content.title, "Politik & Wirtschaft")
+        XCTAssertEqual(content.iconURLs.map(\.absoluteString), [
+            "https://feeds.example/news/icon.png", "https://publisher.example/favicon.ico",
+            "https://feeds.example/logo.png", "https://publisher.example/apple-touch-icon.png"
+        ])
         let first = try XCTUnwrap(content.articles.first)
         XCTAssertEqual(first.id.absoluteString, "https://example.org/story")
         XCTAssertNotNil(first.date)
+    }
+
+    func testMissingWebsiteUsesFeedHostWithoutQuery() throws {
+        let xml = "<feed><icon>file:///unknown</icon><logo>/favicon.ico</logo></feed>"
+        let source = URL(string: "https://feeds.example/news/atom.xml?key=private")
+        let feed = try Feed().parse(Data(xml.utf8), baseURL: source)
+        XCTAssertEqual(feed.iconURLs.map(\.absoluteString), [
+            "https://feeds.example/favicon.ico", "https://feeds.example/apple-touch-icon.png"
+        ])
+    }
+
+    @MainActor
+    func testFeedIconStopsAtFirstReadableImage() async throws {
+        let urls = ["missing", "invalid", "favicon.ico", "unused"].map { URL(string: "https://example.org/\($0)")! }
+        // A 16 × 16 PNG inside an ICO container.
+        let ico = try XCTUnwrap(Data(base64Encoded:
+            "AAABAAEAEBAAAAAAIABWAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAQAAAAEAgGAAAAH/P/YQAAAB1JREFUeJxjNK/7/5+BAsBEieZRA0YNGDVgMBkAADS5AtNe8jwcAAAAAElFTkSuQmCC"))
+        var requested: [URL] = []
+        let icon = await FeedIcon.load(urls) { request in
+            let url = try XCTUnwrap(request.url)
+            requested.append(url)
+            let response = HTTPURLResponse(url: url, statusCode: url == urls[0] ? 404 : 200,
+                                           httpVersion: nil, headerFields: nil)!
+            return (url == urls[1] ? Data("Not an image".utf8) : ico, response)
+        }
+        XCTAssertEqual(requested, Array(urls.prefix(3)))
+        XCTAssertEqual(icon?.size, CGSize(width: 16, height: 16))
     }
 
     func testEmptyFeedAndInvalidSource() throws {
