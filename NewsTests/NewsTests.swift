@@ -2,6 +2,31 @@ import XCTest
 @testable import News
 
 final class NewsTests: XCTestCase {
+    func testInclusiveScoreRanges() {
+        for lower in 0...10 {
+            for upper in lower...10 {
+                let range = ScoreRange(lower, upper)
+                XCTAssertEqual((0...10).filter { range.includes($0) }, Array(lower...upper))
+                XCTAssertEqual(range.includes(nil), lower == 0 && upper == 10)
+            }
+        }
+    }
+
+    func testScoreRangeHandles() {
+        let range = ScoreRange(4, 7)
+        XCTAssertEqual(range.handle(start: 5, target: 5), .lower)
+        XCTAssertEqual(range.handle(start: 6, target: 6), .upper)
+        XCTAssertEqual(range.moving(.lower, to: -1), ScoreRange(0, 7))
+        XCTAssertEqual(range.moving(.upper, to: 11), ScoreRange(4, 10))
+        XCTAssertEqual(range.moving(.upper, to: 3), ScoreRange(4, 4))
+
+        let single = range.moving(.lower, to: 9)
+        XCTAssertEqual(single, ScoreRange(7, 7))
+        XCTAssertNil(single.handle(start: 7, target: 7))
+        XCTAssertEqual(single.handle(start: 7, target: 6), .lower)
+        XCTAssertEqual(single.handle(start: 7, target: 8), .upper)
+    }
+
     func testRSS() throws {
         let xml = """
         <rss><channel><title><![CDATA[Stadt & Land]]></title>
